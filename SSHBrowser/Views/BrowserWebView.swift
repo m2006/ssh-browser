@@ -563,6 +563,8 @@ struct BrowserWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             if blockInsecureHTTP,
+               !navigationAction.shouldPerformDownload,
+               navigationAction.targetFrame?.isMainFrame ?? true,
                let url = navigationAction.request.url,
                url.scheme?.lowercased() == "http",
                !Self.isLocalHost(url.host) {
