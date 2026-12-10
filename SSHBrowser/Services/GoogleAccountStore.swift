@@ -435,7 +435,7 @@ enum GoogleIdentityProbe {
     }
 
     static func run(in webView: WKWebView) async -> Result {
-        let discoverJS = """
+        let discoverJS = #"""
         (function(){
           try {
             let email = null;
@@ -530,7 +530,7 @@ enum GoogleIdentityProbe {
             return { email: null, avatarSrc: null, rect: null };
           }
         })();
-        """
+        """#
 
         var email: String?
         var avatarSrc: String?
@@ -559,7 +559,7 @@ enum GoogleIdentityProbe {
             } else if avatarSrc.hasPrefix("http") {
                 remoteURL = avatarSrc
                 // evaluateJavaScript does NOT await Promises — use callAsyncJavaScript.
-                let fetchBody = """
+                let fetchBody = #"""
                 try {
                   const resp = await fetch(src, { credentials: 'include', mode: 'cors', cache: 'force-cache' });
                   if (!resp.ok) return null;
@@ -573,7 +573,7 @@ enum GoogleIdentityProbe {
                 } catch (e) {
                   return null;
                 }
-                """
+                """#
                 if let dataURL = try? await webView.callAsyncJavaScript(
                     fetchBody,
                     arguments: ["src": avatarSrc],

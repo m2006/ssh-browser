@@ -347,7 +347,7 @@ struct BrowserWebView: UIViewRepresentable {
 
 
         private func extractPageContext(_ webView: WKWebView) async {
-            let js = """
+            let js = #"""
             (function(){
               try {
                 const title = document.title || '';
@@ -357,14 +357,14 @@ struct BrowserWebView: UIViewRepresentable {
                 if (root) {
                   text = root.innerText || root.textContent || '';
                 }
-                text = String(text).replace(/\u00a0/g, ' ');
+                text = String(text).split(String.fromCharCode(160)).join(' ');
                 if (text.length > 14000) text = text.slice(0, 14000);
                 return { title: title, url: url, text: text };
               } catch (e) {
                 return { title: document.title || '', url: location.href || '', text: '' };
               }
             })();
-            """
+            """#
             var title = webView.title ?? ""
             var url = webView.url
             var text = ""
