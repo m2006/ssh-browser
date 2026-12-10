@@ -67,6 +67,7 @@ struct BrowserChrome: View {
                 .environmentObject(model.startPage)
                 .environmentObject(model.favicons)
                 .environmentObject(model.plugins)
+                .environmentObject(model.blocker)
         }
         .sheet(isPresented: $model.showGoogleAccount) { GoogleAccountSheet().environmentObject(model) }
         .sheet(isPresented: $model.showAgent) {
@@ -261,6 +262,9 @@ struct BrowserChrome: View {
                             wantsWebDark: model.prefs.wantsWebDark(preferredScheme: model.preferredColorScheme),
                             forceWebDark: model.prefs.forceWebDark,
                             pluginRevision: model.plugins.revision,
+                            blocker: model.blocker,
+                            blockerRevision: model.blocker.revision,
+                            blockInsecureHTTP: model.prefs.blockInsecureHTTP,
                             command: model.pendingCommand?.tabID == tab.id ? model.pendingCommand?.command : nil,
                             commandNonce: model.commandNonce,
                             onEvent: { event in handle(event, tabID: tab.id) }
@@ -492,7 +496,9 @@ struct BrowserChrome: View {
                 $0.isStartPage = false
                 if tabID == model.activeTabID && !model.isEditingAddress {
                     $0.addressText = url.absoluteString
-                    addressDraft = AddressBar.displayHost(for: url)
+                    addressDraft = model.prefs.showFullAddress
+                        ? url.absoluteString
+                        : AddressBar.displayHost(for: url)
                 } else {
                     $0.addressText = url.absoluteString
                 }

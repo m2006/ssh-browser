@@ -82,21 +82,24 @@ final class SmartProxyRouter: @unchecked Sendable {
             self?.accept(connection)
         }
         let ready = DispatchSemaphore(value: 0)
-        var failed: Error?
+        let failure = ErrorBox()
         listener.stateUpdateHandler = { state in
             switch state {
             case .ready:
                 ready.signal()
             case .failed(let error):
-                failed = error
+                failure.set(error)
                 ready.signal()
             default:
                 break
             }
         }
         listener.start(queue: .global(qos: .userInitiated))
-        ready.wait()
-        if let failed { throw failed }
+        if ready.wait(timeout: .now() + 5) == .timedOut {
+            listener.cancel()
+            throw SSHTunnelError.message("智能切换本地端口启动超时。")
+        }
+        if let failed = failure.get() { throw failed }
         guard let raw = listener.port?.rawValue else {
             throw SSHTunnelError.message("智能切换本地端口没有打开。")
         }
@@ -220,7 +223,10 @@ private enum SOCKS5Server {
 
 private enum Relay {
     static func pipeDirect(client: NWConnection, host: String, port: Int) async throws {
-        let remote = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: UInt16(port))!, using: .tcp)
+        guard port > 0, port <= 65535, let endpointPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
+            throw SSHTunnelError.message("目标端口无效。")
+        }
+        let remote = NWConnection(host: NWEndpoint.Host(host), port: endpointPort, using: .tcp)
         remote.start(queue: .global(qos: .userInitiated))
         try await NWIO.waitReady(remote)
         await NWIO.bridge(client, remote)
@@ -229,18 +235,22 @@ private enum Relay {
     static func pipeViaUpstream(client: NWConnection, host: String, port: Int, upstream: SmartUpstreamEndpoint) async throws {
         switch upstream.kind {
         case .ssh:
-            guard let local = upstream.localSocksPort else {
+            guard let local = upstream.localSocksPort,
+                  let localPort = NWEndpoint.Port(rawValue: local) else {
                 throw SSHTunnelError.message("SSH 本地 SOCKS 还没就绪。")
             }
-            let remote = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: local)!, using: .tcp)
+            let remote = NWConnection(host: "127.0.0.1", port: localPort, using: .tcp)
             remote.start(queue: .global(qos: .userInitiated))
             try await NWIO.waitReady(remote)
             try await SOCKS5Client.connect(remote, host: host, port: port, username: "", password: "")
             await NWIO.bridge(client, remote)
         case .socks5Proxy:
+            guard let upstreamPort = NWEndpoint.Port(rawValue: upstream.port) else {
+                throw SSHTunnelError.message("SOCKS5 端口无效。")
+            }
             let remote = NWConnection(
                 host: NWEndpoint.Host(upstream.host),
-                port: NWEndpoint.Port(rawValue: upstream.port)!,
+                port: upstreamPort,
                 using: .tcp
             )
             remote.start(queue: .global(qos: .userInitiated))
@@ -248,9 +258,12 @@ private enum Relay {
             try await SOCKS5Client.connect(remote, host: host, port: port, username: upstream.username, password: upstream.password)
             await NWIO.bridge(client, remote)
         case .httpProxy:
+            guard let upstreamPort = NWEndpoint.Port(rawValue: upstream.port) else {
+                throw SSHTunnelError.message("HTTP 代理端口无效。")
+            }
             let remote = NWConnection(
                 host: NWEndpoint.Host(upstream.host),
-                port: NWEndpoint.Port(rawValue: upstream.port)!,
+                port: upstreamPort,
                 using: .tcp
             )
             remote.start(queue: .global(qos: .userInitiated))
@@ -263,6 +276,12 @@ private enum Relay {
 
 private enum SOCKS5Client {
     static func connect(_ connection: NWConnection, host: String, port: Int, username: String, password: String) async throws {
+        guard !host.isEmpty, host.utf8.count <= 255 else {
+            throw SSHTunnelError.message("目标域名无效。")
+        }
+        guard username.utf8.count <= 255, password.utf8.count <= 255 else {
+            throw SSHTunnelError.message("SOCKS5 用户名或密码过长。")
+        }
         if username.isEmpty {
             try await NWIO.send(connection, Data([5, 1, 0]))
             let choice = try await NWIO.read(connection, 2)

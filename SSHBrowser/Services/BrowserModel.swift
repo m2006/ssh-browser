@@ -152,6 +152,7 @@ final class BrowserModel: ObservableObject {
     let favicons: FaviconStore
     let agent: AgentStore
     let plugins: PluginStore
+    let blocker: ContentBlocker
     private let avatarProbe = GoogleAvatarProbe()
     private var pageContextContinuation: CheckedContinuation<AgentPageContext, Never>?
 
@@ -170,7 +171,8 @@ final class BrowserModel: ObservableObject {
         self.favicons = FaviconStore()
         self.agent = AgentStore()
         self.plugins = PluginStore()
-        let first = BrowserTab.startPage()
+        self.blocker = ContentBlocker()
+        let first = BrowserTab.startPage(incognito: prefs.incognitoOnLaunch)
         tabs = [first]
         activeTabID = first.id
         progress.setActive(first.id)

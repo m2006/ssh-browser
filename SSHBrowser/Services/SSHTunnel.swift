@@ -106,6 +106,8 @@ final class RouteCenter: ObservableObject {
     @Published var status = "未连接"
     @Published private(set) var socksPort: UInt16?
     @Published private(set) var isConnecting = false
+    /// 已记录的主机指纹（首次连接后写入）。
+    @Published private(set) var hostKeyFingerprint: String?
 
     let gate: RouteGate
     private let tunnel = SSHTunnel()
@@ -147,6 +149,7 @@ final class RouteCenter: ObservableObject {
         }
 
         refreshStatusForCurrentMode()
+        hostKeyFingerprint = SSHTunnel.storedFingerprint(for: host.trimmingCharacters(in: .whitespacesAndNewlines))
         apply()
     }
 
@@ -287,6 +290,7 @@ final class RouteCenter: ObservableObject {
             socksPort = local
             try? KeychainStore.save(password, account: "ssh-password")
             try? KeychainStore.save(privateKey, account: "ssh-key")
+            hostKeyFingerprint = SSHTunnel.storedFingerprint(for: host.trimmingCharacters(in: .whitespacesAndNewlines))
             persist()
             status = automatic ? "已自动连上，本地 SOCKS \(local)" : "已连上，本地 SOCKS \(local)"
             apply()
@@ -305,6 +309,15 @@ final class RouteCenter: ObservableObject {
         socksPort = nil
         status = "已断开"
         apply()
+    }
+
+    /// 清除已记录的主机指纹。下次连接会重新记录（用于服务器真的换了密钥时）。
+    func forgetHostKey() {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        SSHTunnel.forgetFingerprint(for: trimmed)
+        hostKeyFingerprint = nil
+        status = "已清除主机指纹，下次连接会重新记录"
+        objectWillChange.send()
     }
 
     func saveExternalProxySecrets() {
@@ -453,11 +466,106 @@ final class RouteCenter: ObservableObject {
     }
 }
 
+/// 线程安全的错误暂存，避免在 Network 回调里直接写捕获变量。
+final class ErrorBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Error?
+
+    func set(_ error: Error) {
+        lock.lock()
+        value = error
+        lock.unlock()
+    }
+
+    func get() -> Error? {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+
+/// 计算 SSH 主机公钥的 SHA-256 指纹，结果与 `ssh-keygen -l -f` 的 SHA256 指纹一致。
+enum HostKeyFingerprint {
+    static func sha256(of key: NIOSSHPublicKey) -> String {
+        var buffer = ByteBufferAllocator().buffer(capacity: 128)
+        key.write(to: &buffer)
+        let bytes = buffer.readBytes(length: buffer.readableBytes) ?? []
+        let digest = SHA256.hash(data: Data(bytes))
+        var text = Data(digest).base64EncodedString()
+        while text.hasSuffix("=") { text.removeLast() }
+        return "SHA256:" + text
+    }
+}
+
+/// 主机指纹保存在钥匙串里，按「主机名」区分。
+enum HostKeyStore {
+    static func load(host: String) -> String? {
+        KeychainStore.load(account: account(host))
+    }
+
+    static func save(_ fingerprint: String, host: String) {
+        try? KeychainStore.save(fingerprint, account: account(host))
+    }
+
+    static func forget(host: String) {
+        KeychainStore.delete(account: account(host))
+    }
+
+    private static func account(_ host: String) -> String {
+        "ssh-hostkey-" + host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+}
+
+struct HostKeyMismatch: LocalizedError {
+    let host: String
+    let expected: String
+    let actual: String
+
+    var errorDescription: String? {
+        "服务器指纹和上次不一致，可能有中间人在冒充。\n上次：\(expected)\n现在：\(actual)\n如果确认服务器换过密钥，可在「设置 → 网络 → 连接安全」里清除指纹后重连。"
+    }
+}
+
+/// 首次连接即信任（TOFU）：第一次记录指纹，之后必须完全一致。
+final class TOFUHostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
+    private let host: String
+
+    init(host: String) {
+        self.host = host
+    }
+
+    func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
+        let fingerprint = HostKeyFingerprint.sha256(of: hostKey)
+        if let known = HostKeyStore.load(host: host) {
+            if known == fingerprint {
+                validationCompletePromise.succeed(())
+            } else {
+                validationCompletePromise.fail(
+                    HostKeyMismatch(host: host, expected: known, actual: fingerprint)
+                )
+            }
+            return
+        }
+        HostKeyStore.save(fingerprint, host: host)
+        validationCompletePromise.succeed(())
+    }
+}
+
 final class SSHTunnel: @unchecked Sendable {
     private let lock = NSLock()
     private var client: SSHClient?
     private var listener: NWListener?
     private var connections: [UUID: NWConnection] = [:]
+
+    // MARK: - 主机指纹（首次连接即信任）
+
+    static func storedFingerprint(for host: String) -> String? {
+        HostKeyStore.load(host: host)
+    }
+
+    static func forgetFingerprint(for host: String) {
+        HostKeyStore.forget(host: host)
+    }
 
     func connect(host: String, port: Int, username: String, password: String, privateKey: String) async throws -> UInt16 {
         stop()
@@ -469,7 +577,8 @@ final class SSHTunnel: @unchecked Sendable {
             host: host,
             port: port,
             authenticationMethod: { auth },
-            hostKeyValidator: .acceptAnything()
+            // 不再无条件信任：首次记录指纹，之后必须一致，避免中间人冒充。
+            hostKeyValidator: .custom(TOFUHostKeyValidator(host: host))
         )
         let ssh = try await SSHClient.connect(to: settings)
         let local = try startListener(ssh: ssh)
@@ -502,21 +611,24 @@ final class SSHTunnel: @unchecked Sendable {
             self?.accept(connection, ssh: ssh)
         }
         let ready = DispatchSemaphore(value: 0)
-        var failed: Error?
+        let failure = ErrorBox()
         listener.stateUpdateHandler = { state in
             switch state {
             case .ready:
                 ready.signal()
             case .failed(let error):
-                failed = error
+                failure.set(error)
                 ready.signal()
             default:
                 break
             }
         }
         listener.start(queue: .global(qos: .userInitiated))
-        ready.wait()
-        if let failed { throw failed }
+        if ready.wait(timeout: .now() + 5) == .timedOut {
+            listener.cancel()
+            throw SSHTunnelError.message("本地转发启动超时，请重试。")
+        }
+        if let failed = failure.get() { throw failed }
         guard let raw = listener.port?.rawValue else { throw SSHTunnelError.message("本地端口没有打开。") }
         lock.lock()
         self.listener = listener

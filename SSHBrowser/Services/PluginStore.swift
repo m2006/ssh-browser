@@ -429,10 +429,12 @@ final class PluginStore: ObservableObject {
     }
 
     static func wrapCSS(_ source: String, matches: [String], excludes: [String]) -> String {
-        var escaped = source.replacingOccurrences(of: "\\", with: "\\\\")
-        escaped = escaped.replacingOccurrences(of: "\"", with: "\\\"")
-        escaped = escaped.replacingOccurrences(of: "\n", with: "\\n")
-        let cssJS = "var s=document.createElement('style');s.textContent=\"" + escaped + "\";(document.head||document.documentElement).appendChild(s);"
+        // 用 JSON 生成 JS 字符串字面量，避免 \r、引号、行分隔符等转义遗漏。
+        let literal = (try? JSONSerialization.data(withJSONObject: [source]))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
+        let cssLiteral = String(literal.dropFirst().dropLast())
+        let cssJS = "var s=document.createElement('style');s.textContent=" + cssLiteral
+            + ";(document.head||document.documentElement).appendChild(s);"
         return wrapJS(cssJS, matches: matches, excludes: excludes)
     }
 }
@@ -525,8 +527,11 @@ enum AdblockToContentRules {
         if rules.isEmpty {
             rules.append(["trigger": ["url-filter": "^https?://example\\.invalid/"], "action": ["type": "block"]])
         }
-        let data = try! JSONSerialization.data(withJSONObject: rules, options: [])
-        return String(data: data, encoding: .utf8) ?? "[]"
+        guard let data = try? JSONSerialization.data(withJSONObject: rules),
+              let text = String(data: data, encoding: .utf8) else {
+            return "[]"
+        }
+        return text
     }
 }
 
@@ -556,11 +561,26 @@ enum CRXStripper {
 }
 
 enum MinimalZip {
+    private static let maxEntryCount = 5_000
+    private static let maxSingleFileSize = 32 * 1024 * 1024
+    private static let maxTotalSize = 100 * 1024 * 1024
+
     static func unzip(_ data: Data, to directory: URL) throws {
         var offset = 0
         let bytes = [UInt8](data)
+        var entryCount = 0
+        var totalWritten = 0
+        let root = directory.standardizedFileURL
+
         while offset + 30 <= bytes.count {
-            guard bytes[offset] == 0x50, bytes[offset + 1] == 0x4b, bytes[offset + 2] == 0x03, bytes[offset + 3] == 0x04 else { break }
+            guard bytes[offset] == 0x50, bytes[offset + 1] == 0x4b,
+                  bytes[offset + 2] == 0x03, bytes[offset + 3] == 0x04 else { break }
+
+            entryCount += 1
+            guard entryCount <= maxEntryCount else {
+                throw PluginError.message("扩展包含太多文件。")
+            }
+
             let method = UInt16(bytes[offset + 8]) | (UInt16(bytes[offset + 9]) << 8)
             let compSize = Int(Self.u32(bytes, offset + 18))
             let uncompSize = Int(Self.u32(bytes, offset + 22))
@@ -568,34 +588,64 @@ enum MinimalZip {
             let extraLen = Int(UInt16(bytes[offset + 28]) | (UInt16(bytes[offset + 29]) << 8))
             let nameStart = offset + 30
             let nameEnd = nameStart + nameLen
-            guard nameEnd + extraLen + compSize <= bytes.count else { break }
+            guard nameLen > 0, nameLen <= 512,
+                  nameEnd + extraLen + compSize <= bytes.count else { break }
+
             let name = String(bytes: bytes[nameStart..<nameEnd], encoding: .utf8) ?? "entry"
             let dataStart = nameEnd + extraLen
             let payload = Data(bytes[dataStart..<(dataStart + compSize)])
             offset = dataStart + compSize
+
+            // 防止 Zip Slip：解压目标必须仍在插件目录内。
+            let dest = directory.appendingPathComponent(name).standardizedFileURL
+            guard dest.path == root.path || dest.path.hasPrefix(root.path + "/") else {
+                throw PluginError.message("扩展包含非法的文件路径。")
+            }
+
             if name.hasSuffix("/") {
-                try FileManager.default.createDirectory(at: directory.appendingPathComponent(name), withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
                 continue
             }
-            let dest = directory.appendingPathComponent(name)
-            try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+            guard uncompSize <= maxSingleFileSize else {
+                throw PluginError.message("扩展包里有文件过大。")
+            }
+
             let out: Data
-            if method == 0 { out = payload }
-            else if method == 8 { out = try inflateRaw(payload, expected: max(uncompSize, 1)) }
-            else { throw PluginError.message("扩展包含不支持的压缩方式。") }
+            if method == 0 {
+                out = payload
+            } else if method == 8 {
+                out = try inflateRaw(payload, expected: uncompSize)
+            } else {
+                throw PluginError.message("扩展包含不支持的压缩方式。")
+            }
+
+            guard out.count <= maxSingleFileSize else {
+                throw PluginError.message("扩展包里有文件过大。")
+            }
+            totalWritten += out.count
+            guard totalWritten <= maxTotalSize else {
+                throw PluginError.message("扩展包解压后过大。")
+            }
+
+            try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
             try out.write(to: dest)
         }
     }
+
     private static func u32(_ bytes: [UInt8], _ i: Int) -> UInt32 {
         UInt32(bytes[i]) | (UInt32(bytes[i + 1]) << 8) | (UInt32(bytes[i + 2]) << 16) | (UInt32(bytes[i + 3]) << 24)
     }
+
     private static func inflateRaw(_ data: Data, expected: Int) throws -> Data {
         if data.isEmpty { return Data() }
         var stream = z_stream()
         var status = inflateInit2_(&stream, -MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
         guard status == Z_OK else { throw PluginError.message("解压初始化失败。") }
         defer { inflateEnd(&stream) }
-        let capacity = max(expected, data.count * 4 + 64)
+
+        // 只按声明大小分配，并强制上限，避免压缩炸弹耗尽内存。
+        let capacity = min(max(expected, 1), maxSingleFileSize)
         var out = [UInt8](repeating: 0, count: capacity)
         status = data.withUnsafeBytes { src -> Int32 in
             guard let base = src.bindMemory(to: Bytef.self).baseAddress else { return Z_DATA_ERROR }
@@ -607,7 +657,9 @@ enum MinimalZip {
                 return inflate(&stream, Z_FINISH)
             }
         }
-        guard status == Z_STREAM_END || status == Z_OK else { throw PluginError.message("扩展包解压失败。") }
+        guard status == Z_STREAM_END else {
+            throw PluginError.message("扩展包解压失败或超出大小限制。")
+        }
         return Data(out.prefix(Int(stream.total_out)))
     }
 }
