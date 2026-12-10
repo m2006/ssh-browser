@@ -6,7 +6,6 @@ import WebKit
 ///
 /// 全部规则编译成 `WKContentRuleList`（和 Safari 内容拦截器同一套机制）后装进每个网页，
 /// 不联网、不上传任何数据。规则只做两件事：拦截常见广告/追踪域名、把 http 升级成 https。
-@MainActor
 final class ContentBlocker: ObservableObject {
     static let adsIdentifier = "app.lan.sshbrowser.blocker.ads.v1"
     static let httpsIdentifier = "app.lan.sshbrowser.blocker.https.v1"
@@ -42,8 +41,16 @@ final class ContentBlocker: ObservableObject {
     }
 
     init() {
-        blockAds = UserDefaults.standard.bool(forKey: Keys.blockAds)
-        httpsUpgrade = UserDefaults.standard.bool(forKey: Keys.httpsUpgrade)
+        let defaults = UserDefaults.standard
+        // 首次使用时默认开启：拦截广告和 HTTPS 优先都对用户更安全。
+        if defaults.object(forKey: Keys.blockAds) == nil {
+            defaults.set(true, forKey: Keys.blockAds)
+        }
+        if defaults.object(forKey: Keys.httpsUpgrade) == nil {
+            defaults.set(true, forKey: Keys.httpsUpgrade)
+        }
+        blockAds = defaults.bool(forKey: Keys.blockAds)
+        httpsUpgrade = defaults.bool(forKey: Keys.httpsUpgrade)
     }
 
     var isAnyEnabled: Bool { blockAds || httpsUpgrade }
@@ -66,6 +73,7 @@ final class ContentBlocker: ObservableObject {
     }
 
     /// 从磁盘缓存或即时编译，保证规则可用。
+    @MainActor
     func ensureCompiled() async {
         guard blockAds || httpsUpgrade else { return }
         if blockAds, adsList == nil {
@@ -77,6 +85,7 @@ final class ContentBlocker: ObservableObject {
     }
 
     /// 把已启用的规则装进网页。调用前请先清空旧规则（PluginStore 已负责）。
+    @MainActor
     func apply(to controller: WKUserContentController) async {
         guard isAnyEnabled else { return }
         await ensureCompiled()
@@ -196,11 +205,13 @@ final class ContentBlocker: ObservableObject {
     ]
 
     static var adsRules: String {
+        // 注意：不能用 if-domain —— 它匹配的是「页面」域名，不是资源地址，
+        // 结果是一条广告都拦不到。这里按资源 URL 的主机名匹配。
         let rules: [[String: Any]] = adsDomains.map { domain in
-            [
+            let escaped = domain.replacingOccurrences(of: ".", with: "\\.")
+            return [
                 "trigger": [
-                    "url-filter": ".*",
-                    "if-domain": ["*" + domain]
+                    "url-filter": "^https?://([^/]+\\.)?" + escaped + "[:/]"
                 ],
                 "action": ["type": "block"]
             ]
@@ -209,12 +220,26 @@ final class ContentBlocker: ObservableObject {
     }
 
     static var httpsRules: String {
-        jsonString([
+        // 只升级主文档。局域网地址（路由器后台、NAS、.local）不升级，
+        // 否则这些只支持 http 的设备会直接打不开。
+        let rules: [[String: Any]] = [
             [
-                "trigger": ["url-filter": "^http://"],
-                "action": ["type": "make-https"]
+                "trigger": [
+                    "url-filter": "^http://",
+                    "unless-top-url": [
+                        "^http://localhost[:/]",
+                        "^http://127\\.",
+                        "^http://\\[::1\\]",
+                        "^http://10\\.",
+                        "^http://192\\.168\\.",
+                        "^http://172\\.(1[6-9]|2[0-9]|3[01])\\.",
+                        "^http://[^/]+\\.local[:/]"
+                    ]
+                ] as [String: Any],
+                "action": ["type": "make-https"] as [String: Any]
             ]
-        ])
+        ]
+        return jsonString(rules)
     }
 
     private static func jsonString(_ value: Any) -> String {

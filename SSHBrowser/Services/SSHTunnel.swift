@@ -488,7 +488,7 @@ final class ErrorBox: @unchecked Sendable {
 enum HostKeyFingerprint {
     static func sha256(of key: NIOSSHPublicKey) -> String {
         var buffer = ByteBufferAllocator().buffer(capacity: 128)
-        key.write(to: &buffer)
+        _ = key.write(to: &buffer)
         let bytes = buffer.readBytes(length: buffer.readableBytes) ?? []
         let digest = SHA256.hash(data: Data(bytes))
         var text = Data(digest).base64EncodedString()

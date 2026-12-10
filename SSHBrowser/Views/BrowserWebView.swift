@@ -580,10 +580,14 @@ struct BrowserWebView: UIViewRepresentable {
 
         static func isLocalHost(_ host: String?) -> Bool {
             guard let host = host?.lowercased() else { return false }
-            return host == "localhost"
-                || host == "127.0.0.1"
-                || host == "::1"
-                || host.hasSuffix(".local")
+            if host == "localhost" || host == "::1" || host.hasSuffix(".local") { return true }
+            let parts = host.split(separator: ".").compactMap { Int($0) }
+            guard parts.count == 4 else { return false }
+            if parts[0] == 10 || parts[0] == 127 { return true }
+            if parts[0] == 192 && parts[1] == 168 { return true }
+            if parts[0] == 172 && (16...31).contains(parts[1]) { return true }
+            if parts[0] == 169 && parts[1] == 254 { return true }
+            return false
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {

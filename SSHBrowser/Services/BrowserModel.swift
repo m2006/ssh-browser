@@ -176,6 +176,8 @@ final class BrowserModel: ObservableObject {
         tabs = [first]
         activeTabID = first.id
         progress.setActive(first.id)
+        // 启动时预编译内置拦截规则，避免第一次导航时还没装上规则。
+        Task { await blocker.ensureCompiled() }
     }
 
     var activeTab: BrowserTab {
