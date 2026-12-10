@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import WebKit
 
 struct BookmarkItem: Identifiable, Codable, Equatable, Hashable {
     var id: UUID = UUID()

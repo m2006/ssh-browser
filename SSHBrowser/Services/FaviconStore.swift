@@ -131,7 +131,7 @@ final class FaviconStore: ObservableObject {
         folder.appendingPathComponent("\(key).png")
     }
 
-    static func normalizeHost(_ host: String) -> String {
+    nonisolated static func normalizeHost(_ host: String) -> String {
         host.lowercased()
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "www.", with: "")
@@ -197,7 +197,7 @@ final class FaviconStore: ObservableObject {
         return nil
     }
 
-    static func resize(_ image: UIImage, maxSide: CGFloat) -> UIImage {
+    nonisolated static func resize(_ image: UIImage, maxSide: CGFloat) -> UIImage {
         let w = image.size.width
         let h = image.size.height
         let longest = max(w, h)
