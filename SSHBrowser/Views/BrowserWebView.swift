@@ -187,8 +187,8 @@ struct BrowserWebView: UIViewRepresentable {
         }
 
         private func translatePage(_ webView: WKWebView) async {
-            guard #available(iOS 18.0, *) else {
-                emit(.toast("系统版本需要 iOS 18 及以上，才能用本机翻译。", false))
+            guard #available(iOS 26.0, *) else {
+                emit(.toast("本机整页翻译需要 iOS 26 及以上（你的系统可以）。当前系统版本不够。", false))
                 return
             }
             #if canImport(Translation)
@@ -370,7 +370,7 @@ struct BrowserWebView: UIViewRepresentable {
 }
 
 enum OfflineTranslator {
-    @available(iOS 18.0, *)
+    @available(iOS 26.0, *)
     static func translate(_ texts: [String]) async throws -> [String] {
         #if canImport(Translation)
         // Prefer TranslationSession when the SDK exposes a constructible session.
