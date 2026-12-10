@@ -5,67 +5,51 @@ struct BrowserChrome: View {
     @EnvironmentObject private var model: BrowserModel
     @Environment(\.scenePhase) private var scenePhase
     @State private var addressDraft = ""
-    @State private var isEditingAddress = false
+    @FocusState private var addressFocused: Bool
 
     var body: some View {
-        ZStack(alignment: .top) {
-            LanTheme.bg.ignoresSafeArea()
-            VStack(spacing: 0) {
-                topBar
-                progressLine
-                ZStack {
-                    ForEach(model.tabs) { tab in
-                        BrowserWebView(
-                            tabID: tab.id,
-                            url: tab.url,
-                            socksPort: model.proxyPort,
-                            proxyExpected: model.proxyExpected,
-                            command: model.pendingCommand?.tabID == tab.id ? model.pendingCommand?.command : nil,
-                            commandNonce: model.commandNonce,
-                            onEvent: { event in handle(event, tabID: tab.id) }
-                        )
-                        .opacity(tab.id == model.activeTabID ? 1 : 0)
-                        .allowsHitTesting(tab.id == model.activeTabID)
-                    }
-
-                    if !model.sshReady {
-                        statusCard(
-                            title: "SSH 代理还没有连上",
-                            message: "打开设置，填写你自己的服务器并连接。连上后会自动重新打开网页。选了「我的 SSH」时不会直连目标网站。"
-                        )
-                    } else if case .failed(let message) = model.activeTab.phase {
-                        statusCard(title: "网页没有打开", message: message, retry: true)
-                    } else if model.activeTab.phase == .loading {
-                        ProgressView()
-                            .tint(LanTheme.accent)
-                            .padding(18)
-                            .lanCard()
-                    }
+        VStack(spacing: 0) {
+            topChrome
+            ZStack {
+                webStack
+                if !model.sshReady && !model.activeTab.isStartPage {
+                    statusOverlay(
+                        title: "SSH 代理还没有连上",
+                        message: "打开设置，填写你自己的服务器并连接。选了「我的 SSH」时不会直连目标网站。"
+                    )
+                } else if case .failed(let message) = model.activeTab.phase, !model.activeTab.isStartPage {
+                    statusOverlay(title: "网页没有打开", message: message, retry: true)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if model.showFind {
-                    findBar
+                if model.isEditingAddress && !addressDraft.isEmpty {
+                    suggestionsOverlay
                 }
-                bottomBar
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+            if model.showFind {
+                findBar
+            }
+            bottomToolbar
+        }
+        .background(Color(.systemBackground).ignoresSafeArea())
+        .overlay(alignment: .top) {
             if let banner = model.banner {
                 Text(banner)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(LanTheme.accentInk)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(model.bannerGood ? LanTheme.accent : LanTheme.danger, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(model.bannerGood ? Color.accentColor : Color.red, in: Capsule())
+                    .padding(.top, 56)
                     .padding(.horizontal, 24)
-                    .padding(.top, 8)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.banner)
-        .preferredColorScheme(.dark)
-        .tint(LanTheme.accent)
+        .preferredColorScheme(model.preferredColorScheme)
+        .tint(Color.accentColor)
         .sheet(isPresented: $model.showTabs) { TabsSheet().environmentObject(model) }
         .sheet(isPresented: $model.showBookmarks) { BookmarksSheet().environmentObject(model) }
         .sheet(isPresented: $model.showHistory) { HistorySheet().environmentObject(model) }
@@ -75,16 +59,31 @@ struct BrowserChrome: View {
             ActivityView(items: [item.url])
         }
         .task {
-            addressDraft = model.activeTab.addressText
-            await model.routes.autoConnectIfNeeded()
+            syncAddressDraft()
+            if model.prefs.autoConnectSSH {
+                await model.routes.autoConnectIfNeeded()
+            }
         }
         .onChange(of: model.activeTabID) { _, _ in
-            addressDraft = model.activeTab.addressText
-            isEditingAddress = false
+            syncAddressDraft()
+            model.isEditingAddress = false
+            addressFocused = false
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
-            Task { await model.routes.autoConnectIfNeeded() }
+            Task {
+                if model.prefs.autoConnectSSH {
+                    await model.routes.autoConnectIfNeeded()
+                }
+            }
+        }
+        .onChange(of: addressFocused) { _, focused in
+            model.isEditingAddress = focused
+            if focused {
+                addressDraft = model.activeTab.isStartPage ? "" : model.activeTab.addressText
+            } else if !model.isEditingAddress {
+                syncAddressDraft()
+            }
         }
     }
 
@@ -95,104 +94,219 @@ struct BrowserChrome: View {
         )
     }
 
-    private var topBar: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(LanTheme.secondary)
-                TextField("搜索或输入网址", text: $addressDraft, onCommit: submitAddress)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                    .foregroundStyle(LanTheme.text)
-                    .onTapGesture { isEditingAddress = true }
-                if model.activeTab.isLoading {
-                    Button {
-                        model.issue(.stop)
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(LanTheme.secondary)
-                    }
-                } else if isEditingAddress && !addressDraft.isEmpty {
-                    Button {
-                        addressDraft = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(LanTheme.secondary)
-                    }
-                }
+    // MARK: - Top Chrome (Chrome-like)
+
+    private var topChrome: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                addressCapsule
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .lanGlassField(radius: 14)
+            .padding(.top, 8)
+            .padding(.bottom, 8)
 
-            Button(action: submitAddress) {
-                Text("打开")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(LanTheme.accentInk)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+            ProgressLine()
+                .environmentObject(model.progress)
+                .frame(height: 2)
+        }
+        .background(.bar)
+    }
+
+    private var addressCapsule: some View {
+        HStack(spacing: 8) {
+            Image(systemName: leadingIcon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            TextField("搜索或输入网址", text: $addressDraft)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.webSearch)
+                .submitLabel(.go)
+                .font(.system(size: 15, weight: .regular))
+                .focused($addressFocused)
+                .onSubmit(submitAddress)
+
+            if model.progress.activeLoading && !model.isEditingAddress {
+                Button {
+                    model.issue(.stop)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                }
+            } else if model.isEditingAddress && !addressDraft.isEmpty {
+                Button {
+                    addressDraft = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.tertiary)
+                }
+            } else if !model.activeTab.isStartPage {
+                Button {
+                    model.issue(.reload)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                }
             }
-            .background(LanTheme.accent.opacity(0.95), in: Capsule())
         }
         .padding(.horizontal, 12)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
+        .padding(.vertical, 10)
+        .background(Color(.secondarySystemBackground), in: Capsule())
     }
 
-    private var progressLine: some View {
-        GeometryReader { geo in
-            let width = geo.size.width * (model.activeTab.isLoading ? max(0.05, model.activeTab.estimatedProgress) : 0)
-            Rectangle()
-                .fill(LanTheme.accent.opacity(model.activeTab.isLoading ? 0.9 : 0))
-                .frame(width: width, height: 2)
-                .animation(.easeOut(duration: 0.15), value: model.activeTab.estimatedProgress)
+    private var leadingIcon: String {
+        if model.isEditingAddress || model.activeTab.isStartPage || addressDraft.isEmpty {
+            return "magnifyingglass"
         }
-        .frame(height: 2)
+        return AddressBar.isSecure(model.activeTab.url) ? "lock.fill" : "globe"
     }
 
-    private var bottomBar: some View {
-        HStack(spacing: 0) {
-            barButton("chevron.backward", enabled: model.activeTab.canGoBack) { model.issue(.goBack) }
-            barButton("chevron.forward", enabled: model.activeTab.canGoForward) { model.issue(.goForward) }
-            barButton("arrow.clockwise") {
-                model.updateActive { $0.phase = .loading }
-                model.issue(.reload)
+    // MARK: - Web / Start
+
+    private var webStack: some View {
+        ZStack {
+            ForEach(model.tabs) { tab in
+                Group {
+                    if tab.isStartPage {
+                        StartPageView(
+                            onSearch: { query in
+                                addressDraft = query
+                                model.openAddress(query)
+                            },
+                            onOpen: { url in
+                                model.openURL(url)
+                            }
+                        )
+                        .environmentObject(model)
+                    } else {
+                        BrowserWebView(
+                            tabID: tab.id,
+                            socksPort: model.proxyPort,
+                            proxyExpected: model.proxyExpected,
+                            desktopMode: tab.desktopMode,
+                            command: model.pendingCommand?.tabID == tab.id ? model.pendingCommand?.command : nil,
+                            commandNonce: model.commandNonce,
+                            onEvent: { event in handle(event, tabID: tab.id) }
+                        )
+                    }
+                }
+                .opacity(tab.id == model.activeTabID ? 1 : 0)
+                .allowsHitTesting(tab.id == model.activeTabID)
+                // Keep inactive webviews from participating in hit-testing / focus.
+                .zIndex(tab.id == model.activeTabID ? 1 : 0)
             }
-            barButton(model.bookmarks.contains(url: model.activeTab.url.absoluteString) ? "bookmark.fill" : "bookmark") {
-                model.toggleBookmark()
+        }
+    }
+
+    private var suggestionsOverlay: some View {
+        VStack(spacing: 0) {
+            let items = model.addressSuggestions(for: addressDraft)
+            if !items.isEmpty {
+                List {
+                    ForEach(items) { item in
+                        Button {
+                            addressFocused = false
+                            model.isEditingAddress = false
+                            if let url = URL(string: item.url) {
+                                model.openURL(url)
+                                addressDraft = item.url
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: item.kind == .bookmark ? "bookmark.fill" : "clock.arrow.circlepath")
+                                    .foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.title).foregroundStyle(.primary).lineLimit(1)
+                                    Text(item.url).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                        }
+                    }
+                }
+                .listStyle(.plain)
+                .frame(maxHeight: 280)
+                .background(Color(.systemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+            }
+            Spacer(minLength: 0)
+        }
+        .background(Color.black.opacity(0.08).ignoresSafeArea().onTapGesture {
+            addressFocused = false
+            model.isEditingAddress = false
+        })
+    }
+
+    // MARK: - Bottom (Chrome-like)
+
+    private var bottomToolbar: some View {
+        HStack(spacing: 0) {
+            barButton("chevron.backward", enabled: model.activeTab.canGoBack && !model.activeTab.isStartPage) {
+                model.issue(.goBack)
+            }
+            barButton("chevron.forward", enabled: model.activeTab.canGoForward && !model.activeTab.isStartPage) {
+                model.issue(.goForward)
+            }
+            barButton("square.and.arrow.up", enabled: !model.activeTab.isStartPage) {
+                model.shareURL = model.activeTab.url
+            }
+            Button {
+                model.showTabs = true
+            } label: {
+                TabCountBadge(count: model.tabs.count)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
             }
             Menu {
-                Button("新标签") { model.newTab() }
-                Button("标签页（\(model.tabs.count)）") { model.showTabs = true }
-                Button("书签") { model.showBookmarks = true }
-                Button("历史") { model.showHistory = true }
-                Button("下载") { model.showDownloads = true }
+                Button { model.newTab() } label: { Label("新标签页", systemImage: "plus") }
+                Button { model.showHistory = true } label: { Label("历史记录", systemImage: "clock") }
+                Button { model.showDownloads = true } label: { Label("下载内容", systemImage: "arrow.down.circle") }
+                Button { model.showBookmarks = true } label: { Label("书签", systemImage: "bookmark") }
                 Divider()
-                Button(model.activeTab.translated ? "恢复原文" : "翻译成中文") {
+                Button {
                     if model.activeTab.translated {
                         model.issue(.restoreOriginal)
                     } else {
                         model.issue(.translateToChinese)
                     }
+                } label: {
+                    Label(model.activeTab.translated ? "恢复原文" : "翻译成中文", systemImage: "character.book.closed")
                 }
-                Button("页内查找") { model.showFind = true }
-                Button("分享链接") { model.shareURL = model.activeTab.url }
+                .disabled(model.activeTab.isStartPage)
+                Button {
+                    model.showFind = true
+                } label: {
+                    Label("页内查找", systemImage: "text.magnifyingglass")
+                }
+                .disabled(model.activeTab.isStartPage)
+                Button {
+                    model.toggleDesktopMode()
+                } label: {
+                    Label(model.activeTab.desktopMode ? "手机版网站" : "桌面版网站", systemImage: "desktopcomputer")
+                }
+                .disabled(model.activeTab.isStartPage)
                 Divider()
-                Button("设置") { model.showSettings = true }
+                Button { model.showSettings = true } label: { Label("设置", systemImage: "gearshape") }
             } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(LanTheme.text)
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 10)
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.bottom, 4)
-        .lanGlassPanel(radius: 20)
-        .padding(.horizontal, 10)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 4)
+        .padding(.top, 4)
+        .padding(.bottom, 2)
+        .background(.bar)
     }
 
     private var findBar: some View {
@@ -203,59 +317,81 @@ struct BrowserChrome: View {
             ))
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
+            .submitLabel(.search)
             .padding(10)
-            .lanGlassField(radius: 12)
-            Button("查找") { model.issue(.find(model.activeTab.findText)) }
-                .buttonStyle(QuietButtonStyle())
-                .frame(width: 72)
-            Button("关闭") {
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .onSubmit {
+                model.issue(.find(model.activeTab.findText, backwards: false))
+            }
+
+            Button {
+                model.issue(.find(model.activeTab.findText, backwards: true))
+            } label: {
+                Image(systemName: "chevron.up")
+            }
+            Button {
+                model.issue(.find(model.activeTab.findText, backwards: false))
+            } label: {
+                Image(systemName: "chevron.down")
+            }
+            Button("完成") {
                 model.issue(.clearFind)
                 model.showFind = false
             }
-            .foregroundStyle(LanTheme.secondary)
+            .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
+        .background(.bar)
     }
 
     private func barButton(_ system: String, enabled: Bool = true, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: system)
                 .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(enabled ? LanTheme.text : LanTheme.tertiary)
+                .foregroundStyle(enabled ? Color.primary : Color.secondary.opacity(0.35))
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
+                .padding(.vertical, 10)
         }
         .disabled(!enabled)
     }
 
     private func submitAddress() {
-        isEditingAddress = false
+        addressFocused = false
+        model.isEditingAddress = false
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         model.openAddress(addressDraft)
-        addressDraft = model.activeTab.addressText
+        syncAddressDraft()
     }
 
-    private func statusCard(title: String, message: String, retry: Bool = false) -> some View {
-        VStack(spacing: 10) {
+    private func syncAddressDraft() {
+        if model.activeTab.isStartPage {
+            addressDraft = ""
+        } else if !model.isEditingAddress {
+            addressDraft = AddressBar.displayHost(for: model.activeTab.url)
+            // Show host when idle; full URL when focused (handled in onChange).
+        }
+    }
+
+    private func statusOverlay(title: String, message: String, retry: Bool = false) -> some View {
+        VStack(spacing: 12) {
             Text(title)
                 .font(.headline)
-                .foregroundStyle(LanTheme.text)
             Text(message)
                 .font(.footnote)
-                .foregroundStyle(LanTheme.secondary)
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             if retry {
                 Button("重新打开") {
-                    model.updateActive { $0.phase = .loading }
                     model.issue(.reload)
                 }
-                .buttonStyle(QuietButtonStyle())
+                .buttonStyle(.borderedProminent)
             }
         }
-        .padding(18)
+        .padding(20)
         .frame(maxWidth: 320)
-        .lanCard()
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding()
     }
 
     private func handle(_ event: BrowserWebView.WebViewEvent, tabID: UUID) {
@@ -267,16 +403,16 @@ struct BrowserChrome: View {
         case .url(let url):
             model.updateTab(id: tabID) {
                 $0.url = url
-                if tabID == model.activeTabID && !isEditingAddress {
+                $0.isStartPage = false
+                if tabID == model.activeTabID && !model.isEditingAddress {
                     $0.addressText = url.absoluteString
-                    addressDraft = url.absoluteString
+                    addressDraft = AddressBar.displayHost(for: url)
+                } else {
+                    $0.addressText = url.absoluteString
                 }
             }
         case .loading(let loading, let progress):
-            model.updateTab(id: tabID) {
-                $0.isLoading = loading
-                $0.estimatedProgress = progress
-            }
+            model.progress.update(tabID: tabID, loading: loading, progress: progress)
         case .nav(let canBack, let canForward):
             model.updateTab(id: tabID) {
                 $0.canGoBack = canBack
@@ -296,7 +432,141 @@ struct BrowserChrome: View {
             model.flash(text, good: good)
         case .translated(let flag):
             model.updateTab(id: tabID) { $0.translated = flag }
+        case .snapshot(let data):
+            model.updateTab(id: tabID) { $0.snapshotJPEG = data }
+        case .openURL(let url, let newTab):
+            model.openURL(url, inNewTab: newTab)
         }
+    }
+}
+
+struct ProgressLine: View {
+    @EnvironmentObject private var progress: ProgressStore
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width * (progress.activeLoading ? max(0.04, progress.activeProgress) : 0)
+            ZStack(alignment: .leading) {
+                Color.clear
+                Rectangle()
+                    .fill(Color.accentColor.opacity(progress.activeLoading ? 0.95 : 0))
+                    .frame(width: width)
+                    .animation(.easeOut(duration: 0.12), value: progress.activeProgress)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+struct TabCountBadge: View {
+    var count: Int
+
+    var body: some View {
+        Text("\(min(count, 99))")
+            .font(.system(size: 12, weight: .bold, design: .rounded))
+            .foregroundStyle(.primary)
+            .frame(width: 22, height: 18)
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .stroke(Color.primary, lineWidth: 1.6)
+            )
+    }
+}
+
+struct StartPageView: View {
+    @EnvironmentObject private var model: BrowserModel
+    var onSearch: (String) -> Void
+    var onOpen: (URL) -> Void
+    @State private var query = ""
+    @FocusState private var searchFocused: Bool
+
+    private let columns = [GridItem(.adaptive(minimum: 72), spacing: 18)]
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 28) {
+                Spacer().frame(height: 36)
+                Text("澜浏览器")
+                    .font(.system(size: 28, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.primary)
+
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField("搜索或输入网址", text: $query)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.webSearch)
+                        .submitLabel(.go)
+                        .focused($searchFocused)
+                        .onSubmit {
+                            onSearch(query)
+                            query = ""
+                        }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .background(Color(.secondarySystemBackground), in: Capsule())
+                .padding(.horizontal, 28)
+
+                shortcutsSection
+                Spacer(minLength: 40)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .background(Color(.systemBackground))
+    }
+
+    private var shortcutsSection: some View {
+        let bookmarks = Array(model.bookmarks.items.prefix(8))
+        let recent = model.history.recentShortcuts(limit: max(0, 8 - bookmarks.count))
+        let items: [(title: String, url: String)] =
+            bookmarks.map { ($0.title, $0.url) } + recent.map { ($0.title, $0.url) }
+
+        return Group {
+            if !items.isEmpty {
+                LazyVGrid(columns: columns, spacing: 18) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        Button {
+                            if let url = URL(string: item.url) {
+                                onOpen(url)
+                            }
+                        } label: {
+                            VStack(spacing: 8) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(Color(.secondarySystemBackground))
+                                        .frame(width: 56, height: 56)
+                                    Text(shortcutLetter(item.title, url: item.url))
+                                        .font(.system(size: 20, weight: .semibold, design: .rounded))
+                                        .foregroundStyle(.primary)
+                                }
+                                Text(shortcutTitle(item.title, url: item.url))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .frame(width: 72)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 28)
+            }
+        }
+    }
+
+    private func shortcutLetter(_ title: String, url: String) -> String {
+        let host = URL(string: url)?.host ?? title
+        let cleaned = host.replacingOccurrences(of: "www.", with: "")
+        return String(cleaned.prefix(1)).uppercased()
+    }
+
+    private func shortcutTitle(_ title: String, url: String) -> String {
+        if let host = URL(string: url)?.host {
+            return host.replacingOccurrences(of: "www.", with: "")
+        }
+        return title
     }
 }
 

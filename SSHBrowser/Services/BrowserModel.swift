@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 struct BrowserTab: Identifiable, Equatable {
     let id: UUID
@@ -8,13 +9,31 @@ struct BrowserTab: Identifiable, Equatable {
     var addressText: String
     var canGoBack: Bool
     var canGoForward: Bool
-    var isLoading: Bool
-    var estimatedProgress: Double
     var phase: WebPhase
     var translated: Bool
     var findText: String
+    var isStartPage: Bool
+    var desktopMode: Bool
+    var snapshotJPEG: Data?
 
-    static func fresh(url: URL = URL(string: "https://cn.bing.com")!) -> BrowserTab {
+    static func startPage() -> BrowserTab {
+        BrowserTab(
+            id: UUID(),
+            url: URL(string: "about:home")!,
+            title: "新标签页",
+            addressText: "",
+            canGoBack: false,
+            canGoForward: false,
+            phase: .ready,
+            translated: false,
+            findText: "",
+            isStartPage: true,
+            desktopMode: false,
+            snapshotJPEG: nil
+        )
+    }
+
+    static func page(url: URL) -> BrowserTab {
         BrowserTab(
             id: UUID(),
             url: url,
@@ -22,11 +41,12 @@ struct BrowserTab: Identifiable, Equatable {
             addressText: url.absoluteString,
             canGoBack: false,
             canGoForward: false,
-            isLoading: false,
-            estimatedProgress: 0,
             phase: .loading,
             translated: false,
-            findText: ""
+            findText: "",
+            isStartPage: false,
+            desktopMode: false,
+            snapshotJPEG: nil
         )
     }
 }
@@ -43,11 +63,50 @@ enum BrowserCommand: Equatable {
     case stop
     case goBack
     case goForward
-    case find(String)
+    case find(String, backwards: Bool)
     case clearFind
     case translateToChinese
     case restoreOriginal
-    case snapshot
+    case setDesktopMode(Bool)
+    case takeSnapshot
+}
+
+/// Progress lives outside `tabs` so KVO progress does not refresh the WKWebView tree.
+@MainActor
+final class ProgressStore: ObservableObject {
+    @Published private(set) var activeLoading = false
+    @Published private(set) var activeProgress: Double = 0
+
+    private var byTab: [UUID: (loading: Bool, progress: Double)] = [:]
+    private var activeID: UUID?
+    private var lastEmit = Date.distantPast
+
+    func setActive(_ id: UUID) {
+        activeID = id
+        let state = byTab[id] ?? (false, 0)
+        activeLoading = state.loading
+        activeProgress = state.progress
+    }
+
+    func remove(_ id: UUID) {
+        byTab[id] = nil
+    }
+
+    func update(tabID: UUID, loading: Bool, progress: Double) {
+        byTab[tabID] = (loading, progress)
+        guard tabID == activeID else { return }
+        let now = Date()
+        let shouldThrottle = loading && activeLoading && abs(progress - activeProgress) < 0.02
+        if shouldThrottle && now.timeIntervalSince(lastEmit) < 0.08 {
+            return
+        }
+        lastEmit = now
+        if activeLoading != loading { activeLoading = loading }
+        if abs(activeProgress - progress) > 0.001 { activeProgress = progress }
+        if !loading {
+            activeProgress = 0
+        }
+    }
 }
 
 @MainActor
@@ -65,31 +124,37 @@ final class BrowserModel: ObservableObject {
     @Published var bannerGood = true
     @Published var pendingCommand: (tabID: UUID, command: BrowserCommand)?
     @Published var commandNonce = 0
+    @Published var isEditingAddress = false
 
     let routes: RouteCenter
+    let prefs: PreferencesStore
     let bookmarks: BookmarkStore
     let history: HistoryStore
     let downloads: DownloadStore
+    let progress: ProgressStore
 
     private var bannerTask: Task<Void, Never>?
 
     init() {
         let routes = RouteCenter()
         self.routes = routes
+        self.prefs = PreferencesStore()
         self.bookmarks = BookmarkStore()
         self.history = HistoryStore()
         self.downloads = DownloadStore()
-        let first = BrowserTab.fresh()
+        self.progress = ProgressStore()
+        let first = BrowserTab.startPage()
         tabs = [first]
         activeTabID = first.id
+        progress.setActive(first.id)
     }
 
     var activeTab: BrowserTab {
         tabs.first(where: { $0.id == activeTabID }) ?? tabs[0]
     }
 
-    var activeIndex: Int {
-        tabs.firstIndex(where: { $0.id == activeTabID }) ?? 0
+    var preferredColorScheme: ColorScheme? {
+        prefs.appearance.colorScheme
     }
 
     func updateActive(_ mutate: (inout BrowserTab) -> Void) {
@@ -103,58 +168,81 @@ final class BrowserModel: ObservableObject {
     }
 
     func openAddress(_ raw: String) {
-        let url = AddressBar.resolve(raw)
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let url = AddressBar.resolve(text, engine: prefs.searchEngine)
+        navigate(to: url)
+    }
+
+    func navigate(to url: URL) {
         updateActive {
             $0.url = url
             $0.addressText = url.absoluteString
+            $0.title = url.host ?? "加载中"
             $0.translated = false
+            $0.isStartPage = false
             $0.phase = .loading
         }
+        isEditingAddress = false
         issue(.load(url))
     }
 
     func openURL(_ url: URL, inNewTab: Bool = false) {
         if inNewTab {
-            let tab = BrowserTab.fresh(url: url)
+            let tab = BrowserTab.page(url: url)
             tabs.append(tab)
             activeTabID = tab.id
+            progress.setActive(tab.id)
             issue(.load(url), tabID: tab.id)
         } else {
-            updateActive {
-                $0.url = url
-                $0.addressText = url.absoluteString
-                $0.translated = false
-                $0.phase = .loading
-            }
-            issue(.load(url))
+            navigate(to: url)
         }
     }
 
-    func newTab(url: URL = URL(string: "https://cn.bing.com")!) {
-        let tab = BrowserTab.fresh(url: url)
-        tabs.append(tab)
-        activeTabID = tab.id
+    func newTab() {
+        switch prefs.newTabMode {
+        case .startPage:
+            let tab = BrowserTab.startPage()
+            tabs.append(tab)
+            activeTabID = tab.id
+            progress.setActive(tab.id)
+        case .homepage:
+            let url = prefs.homepageURL
+            let tab = BrowserTab.page(url: url)
+            tabs.append(tab)
+            activeTabID = tab.id
+            progress.setActive(tab.id)
+            issue(.load(url), tabID: tab.id)
+        }
         showTabs = false
-        issue(.load(url), tabID: tab.id)
+        isEditingAddress = false
     }
 
     func closeTab(_ id: UUID) {
+        progress.remove(id)
         guard tabs.count > 1 else {
-            let fresh = BrowserTab.fresh()
+            let fresh = BrowserTab.startPage()
             tabs = [fresh]
             activeTabID = fresh.id
-            issue(.load(fresh.url), tabID: fresh.id)
+            progress.setActive(fresh.id)
             return
         }
         tabs.removeAll { $0.id == id }
         if activeTabID == id {
             activeTabID = tabs[0].id
+            progress.setActive(tabs[0].id)
         }
     }
 
     func selectTab(_ id: UUID) {
+        // Snapshot current tab before leaving.
+        if activeTabID != id, !activeTab.isStartPage {
+            issue(.takeSnapshot, tabID: activeTabID)
+        }
         activeTabID = id
+        progress.setActive(id)
         showTabs = false
+        isEditingAddress = false
     }
 
     func issue(_ command: BrowserCommand, tabID: UUID? = nil) {
@@ -164,6 +252,7 @@ final class BrowserModel: ObservableObject {
 
     func toggleBookmark() {
         let tab = activeTab
+        guard !tab.isStartPage else { return }
         if bookmarks.contains(url: tab.url.absoluteString) {
             if let item = bookmarks.items.first(where: { $0.url == tab.url.absoluteString }) {
                 bookmarks.remove(item.id)
@@ -175,12 +264,19 @@ final class BrowserModel: ObservableObject {
         }
     }
 
+    func toggleDesktopMode() {
+        let next = !activeTab.desktopMode
+        updateActive { $0.desktopMode = next }
+        issue(.setDesktopMode(next))
+        flash(next ? "已请求桌面版网站" : "已恢复手机版网站", good: true)
+    }
+
     func flash(_ text: String, good: Bool = true) {
         banner = text
         bannerGood = good
         bannerTask?.cancel()
         bannerTask = Task {
-            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
             guard !Task.isCancelled else { return }
             banner = nil
         }
@@ -196,5 +292,38 @@ final class BrowserModel: ObservableObject {
 
     var sshReady: Bool {
         routes.mode != .ssh || routes.socksPort != nil
+    }
+
+    func addressSuggestions(for draft: String) -> [Suggestion] {
+        let q = draft.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return [] }
+        var out: [Suggestion] = []
+        var seen = Set<String>()
+        for item in bookmarks.items {
+            if item.title.lowercased().contains(q) || item.url.lowercased().contains(q) {
+                if seen.insert(item.url).inserted {
+                    out.append(Suggestion(title: item.title, url: item.url, kind: .bookmark))
+                }
+            }
+            if out.count >= 8 { break }
+        }
+        for item in history.items {
+            if item.title.lowercased().contains(q) || item.url.lowercased().contains(q) {
+                if seen.insert(item.url).inserted {
+                    out.append(Suggestion(title: item.title, url: item.url, kind: .history))
+                }
+            }
+            if out.count >= 12 { break }
+        }
+        return out
+    }
+
+    struct Suggestion: Identifiable {
+        enum Kind { case bookmark, history }
+        var id: String { url + kindTitle }
+        var title: String
+        var url: String
+        var kind: Kind
+        var kindTitle: String { kind == .bookmark ? "书签" : "历史" }
     }
 }

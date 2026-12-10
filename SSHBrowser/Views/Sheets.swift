@@ -1,37 +1,28 @@
 import SwiftUI
+import UIKit
 
 struct TabsSheet: View {
     @EnvironmentObject private var model: BrowserModel
     @Environment(\.dismiss) private var dismiss
 
+    private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+
     var body: some View {
         NavigationStack {
-            List {
-                ForEach(model.tabs) { tab in
-                    Button {
-                        model.selectTab(tab.id)
-                        dismiss()
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(tab.title.isEmpty ? "新标签" : tab.title)
-                                .foregroundStyle(LanTheme.text)
-                            Text(tab.url.absoluteString)
-                                .font(.caption)
-                                .foregroundStyle(LanTheme.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    .swipeActions {
-                        Button(role: .destructive) {
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(model.tabs) { tab in
+                        TabCard(tab: tab) {
+                            model.selectTab(tab.id)
+                            dismiss()
+                        } onClose: {
                             model.closeTab(tab.id)
-                        } label: {
-                            Label("关闭", systemImage: "xmark")
                         }
                     }
                 }
+                .padding(16)
             }
-            .scrollContentBackground(.hidden)
-            .background(LanTheme.bg)
+            .background(Color(.systemGroupedBackground))
             .navigationTitle("标签页")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -48,7 +39,68 @@ struct TabsSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(model.preferredColorScheme)
+    }
+}
+
+private struct TabCard: View {
+    let tab: BrowserTab
+    var onSelect: () -> Void
+    var onClose: () -> Void
+
+    var body: some View {
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack(alignment: .topTrailing) {
+                    Group {
+                        if let data = tab.snapshotJPEG, let ui = UIImage(data: data) {
+                            Image(uiImage: ui)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            ZStack {
+                                Color(.secondarySystemBackground)
+                                Image(systemName: tab.isStartPage ? "plus.square.on.square" : "globe")
+                                    .font(.largeTitle)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 160)
+                    .clipped()
+
+                    Button(action: onClose) {
+                        Image(systemName: "xmark.circle.fill")
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, .black.opacity(0.45))
+                            .font(.system(size: 22))
+                            .padding(8)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tab.title.isEmpty ? "新标签页" : tab.title)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(tab.isStartPage ? "起始页" : (tab.url.host ?? tab.url.absoluteString))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(.secondarySystemBackground))
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -60,41 +112,51 @@ struct BookmarksSheet: View {
         NavigationStack {
             List {
                 if model.bookmarks.items.isEmpty {
-                    Text("还没有书签")
-                        .foregroundStyle(LanTheme.secondary)
-                }
-                ForEach(model.bookmarks.items) { item in
-                    Button {
-                        if let url = URL(string: item.url) {
-                            model.openURL(url)
-                        }
-                        dismiss()
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.title).foregroundStyle(LanTheme.text)
-                            Text(item.url).font(.caption).foregroundStyle(LanTheme.secondary).lineLimit(1)
-                        }
-                    }
-                    .swipeActions {
-                        Button(role: .destructive) {
-                            model.bookmarks.remove(item.id)
+                    ContentUnavailableView("还没有书签", systemImage: "bookmark", description: Text("浏览时点菜单里的书签，或从当前页加入。"))
+                } else {
+                    ForEach(model.bookmarks.items) { item in
+                        Button {
+                            if let url = URL(string: item.url) {
+                                model.openURL(url)
+                            }
+                            dismiss()
                         } label: {
-                            Label("删除", systemImage: "trash")
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.title)
+                                Text(item.url)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .swipeActions {
+                            Button(role: .destructive) {
+                                model.bookmarks.remove(item.id)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
                         }
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(LanTheme.bg)
             .navigationTitle("书签")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("完成") { dismiss() }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if !model.activeTab.isStartPage {
+                        Button {
+                            model.toggleBookmark()
+                        } label: {
+                            Image(systemName: model.bookmarks.contains(url: model.activeTab.url.absoluteString) ? "bookmark.fill" : "bookmark")
+                        }
+                    }
+                }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(model.preferredColorScheme)
     }
 }
 
@@ -106,26 +168,31 @@ struct HistorySheet: View {
         NavigationStack {
             List {
                 if model.history.items.isEmpty {
-                    Text("还没有历史记录")
-                        .foregroundStyle(LanTheme.secondary)
-                }
-                ForEach(model.history.items) { item in
-                    Button {
-                        if let url = URL(string: item.url) {
-                            model.openURL(url)
-                        }
-                        dismiss()
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.title).foregroundStyle(LanTheme.text)
-                            Text(item.url).font(.caption).foregroundStyle(LanTheme.secondary).lineLimit(1)
+                    ContentUnavailableView("还没有历史记录", systemImage: "clock", description: Text("打开过的网页会出现在这里。"))
+                } else {
+                    ForEach(model.history.groupedByDay(), id: \.day) { group in
+                        Section(dayTitle(group.day)) {
+                            ForEach(group.items) { item in
+                                Button {
+                                    if let url = URL(string: item.url) {
+                                        model.openURL(url)
+                                    }
+                                    dismiss()
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(item.title)
+                                        Text(item.url)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(LanTheme.bg)
-            .navigationTitle("历史")
+            .navigationTitle("历史记录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -138,7 +205,17 @@ struct HistorySheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(model.preferredColorScheme)
+    }
+
+    private func dayTitle(_ day: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(day) { return "今天" }
+        if cal.isDateInYesterday(day) { return "昨天" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateStyle = .medium
+        return f.string(from: day)
     }
 }
 
@@ -151,40 +228,42 @@ struct DownloadsSheet: View {
         NavigationStack {
             List {
                 if model.downloads.items.isEmpty {
-                    Text("还没有下载文件")
-                        .foregroundStyle(LanTheme.secondary)
-                }
-                ForEach(model.downloads.items) { item in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(item.fileName).foregroundStyle(LanTheme.text)
-                        Text(byteText(item.byteCount))
-                            .font(.caption)
-                            .foregroundStyle(LanTheme.secondary)
-                        Button("分享") {
-                            sharePath = URL(fileURLWithPath: item.localPath)
+                    ContentUnavailableView("还没有下载内容", systemImage: "arrow.down.circle", description: Text("网页里的下载会出现在这里。"))
+                } else {
+                    ForEach(model.downloads.items) { item in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.fileName)
+                                Text(byteText(item.byteCount))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("分享") {
+                                sharePath = URL(fileURLWithPath: item.localPath)
+                            }
                         }
-                        .foregroundStyle(LanTheme.accent)
-                    }
-                    .swipeActions {
-                        Button(role: .destructive) {
-                            model.downloads.remove(item.id)
-                        } label: {
-                            Label("删除", systemImage: "trash")
+                        .swipeActions {
+                            Button(role: .destructive) {
+                                model.downloads.remove(item.id)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
                         }
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(LanTheme.bg)
-            .navigationTitle("下载")
+            .navigationTitle("下载内容")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("完成") { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("清空", role: .destructive) {
-                        model.downloads.clear()
+                    if !model.downloads.items.isEmpty {
+                        Button("清空", role: .destructive) {
+                            model.downloads.clear()
+                        }
                     }
                 }
             }
@@ -195,7 +274,7 @@ struct DownloadsSheet: View {
                 ActivityView(items: [file.url])
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(model.preferredColorScheme)
     }
 
     private func byteText(_ count: Int64) -> String {
@@ -214,106 +293,115 @@ private struct FileShare: Identifiable {
 struct SettingsSheet: View {
     @EnvironmentObject private var model: BrowserModel
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmClear = false
+    @State private var clearHistory = true
+    @State private var clearCookies = true
+    @State private var clearCache = true
+
     private var routes: RouteCenter { model.routes }
+    private var prefs: PreferencesStore { model.prefs }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("线路")
-                            .font(.headline)
-                            .foregroundStyle(LanTheme.text)
+            Form {
+                Section {
+                    Picker("线路", selection: Binding(get: { routes.mode }, set: { routes.mode = $0 })) {
                         ForEach(RouteMode.allCases) { mode in
-                            Button {
-                                routes.mode = mode
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(mode.title)
-                                            .foregroundStyle(LanTheme.text)
-                                        Text(mode.detail)
-                                            .font(.footnote)
-                                            .foregroundStyle(LanTheme.secondary)
-                                            .multilineTextAlignment(.leading)
-                                    }
-                                    Spacer()
-                                    if routes.mode == mode {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(LanTheme.accent)
-                                    }
-                                }
-                                .padding(12)
-                                .lanGlassField(radius: 14)
-                            }
+                            Text(mode.title).tag(mode)
                         }
                     }
-                    .lanCard()
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("我的 SSH")
-                            .font(.headline)
-                            .foregroundStyle(LanTheme.text)
-                        Text("只填写你自己的服务器。当前不做主机指纹校验，不要填别人的机器。密码和私钥保存在本机钥匙串。")
-                            .font(.footnote)
-                            .foregroundStyle(LanTheme.secondary)
-
-                        field("服务器", text: Binding(get: { routes.host }, set: { routes.host = $0 }))
-                        field("端口", text: Binding(get: { routes.portText }, set: { routes.portText = $0 }))
-                            .keyboardType(.numberPad)
-                        field("用户名", text: Binding(get: { routes.username }, set: { routes.username = $0 }))
-                        SecureField("密码", text: Binding(get: { routes.password }, set: { routes.password = $0 }))
-                            .padding(12)
-                            .lanGlassField(radius: 12)
-                            .foregroundStyle(LanTheme.text)
-                        Text("或未加密私钥（OpenSSH Ed25519 / RSA）")
-                            .font(.footnote)
-                            .foregroundStyle(LanTheme.secondary)
-                        TextEditor(text: Binding(get: { routes.privateKey }, set: { routes.privateKey = $0 }))
-                            .frame(minHeight: 100)
-                            .padding(8)
-                            .lanGlassField(radius: 12)
-                            .foregroundStyle(LanTheme.text)
-                            .scrollContentBackground(.hidden)
-
+                    LabeledContent("状态") {
                         Text(routes.status)
-                            .font(.footnote)
-                            .foregroundStyle(LanTheme.secondary)
-
-                        HStack(spacing: 10) {
-                            Button {
-                                Task { await routes.connect() }
-                            } label: {
-                                Text(routes.isConnecting ? "连接中…" : "连接")
-                            }
-                            .buttonStyle(PrimaryButtonStyle(enabled: !routes.isConnecting))
-                            .disabled(routes.isConnecting)
-
-                            Button {
-                                routes.disconnect()
-                            } label: {
-                                Text("断开")
-                            }
-                            .buttonStyle(QuietButtonStyle())
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    TextField("服务器", text: Binding(get: { routes.host }, set: { routes.host = $0 }))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    TextField("端口", text: Binding(get: { routes.portText }, set: { routes.portText = $0 }))
+                        .keyboardType(.numberPad)
+                    TextField("用户名", text: Binding(get: { routes.username }, set: { routes.username = $0 }))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("密码", text: Binding(get: { routes.password }, set: { routes.password = $0 }))
+                    TextField("未加密私钥（OpenSSH Ed25519 / RSA）", text: Binding(get: { routes.privateKey }, set: { routes.privateKey = $0 }), axis: .vertical)
+                        .lineLimit(3...8)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.system(.footnote, design: .monospaced))
+                    Toggle("打开时自动连接", isOn: Binding(get: { prefs.autoConnectSSH }, set: { prefs.autoConnectSSH = $0 }))
+                    HStack {
+                        Button(routes.isConnecting ? "连接中…" : "连接") {
+                            Task { await routes.connect() }
+                        }
+                        .disabled(routes.isConnecting)
+                        Spacer()
+                        Button("断开", role: .destructive) {
+                            routes.disconnect()
                         }
                     }
-                    .lanCard()
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("关于")
-                            .font(.headline)
-                            .foregroundStyle(LanTheme.text)
-                        Text("澜浏览器 1.0.0")
-                            .foregroundStyle(LanTheme.secondary)
-                        Text("应用内 SSH 代理浏览器。不是系统 VPN。网页翻译优先用本机翻译，不会把页面发给第三方翻译网站。搜索默认走必应中国站，也会走当前线路。")
-                            .font(.footnote)
-                            .foregroundStyle(LanTheme.secondary)
-                    }
-                    .lanCard()
+                } header: {
+                    Text("SSH 代理")
+                } footer: {
+                    Text("应用内 SOCKS 代理，不是系统 VPN。主机指纹目前不校验。密码和私钥保存在本机钥匙串。")
                 }
-                .padding(16)
+
+                Section("搜索引擎") {
+                    Picker("搜索引擎", selection: Binding(get: { prefs.searchEngine }, set: { prefs.searchEngine = $0 })) {
+                        ForEach(SearchEngine.allCases) { engine in
+                            Text(engine.title).tag(engine)
+                        }
+                    }
+                    Text(prefs.searchEngine.detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("新标签页 / 主页") {
+                    Picker("新标签页", selection: Binding(get: { prefs.newTabMode }, set: { prefs.newTabMode = $0 })) {
+                        ForEach(NewTabMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    if prefs.newTabMode == .homepage {
+                        TextField("主页网址", text: Binding(get: { prefs.homepage }, set: { prefs.homepage = $0 }))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                    }
+                }
+
+                Section("外观") {
+                    Picker("外观", selection: Binding(get: { prefs.appearance }, set: { prefs.appearance = $0 })) {
+                        ForEach(AppearanceMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                Section {
+                    Toggle("历史记录", isOn: $clearHistory)
+                    Toggle("Cookie 与网站数据", isOn: $clearCookies)
+                    Toggle("缓存", isOn: $clearCache)
+                    Button("清除浏览数据…", role: .destructive) {
+                        confirmClear = true
+                    }
+                    .disabled(!clearHistory && !clearCookies && !clearCache)
+                } header: {
+                    Text("隐私")
+                } footer: {
+                    Text("可分开勾选要清除的内容。")
+                }
+
+                Section("关于") {
+                    LabeledContent("版本", value: "1.1.0")
+                    Text("澜浏览器是带应用内 SSH 代理的浏览器，不是系统 VPN。网页翻译用本机翻译，不会把页面发给第三方翻译网站。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
-            .background(LanTheme.bg.ignoresSafeArea())
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -321,21 +409,21 @@ struct SettingsSheet: View {
                     Button("完成") { dismiss() }
                 }
             }
+            .confirmationDialog("清除所选浏览数据？", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("清除", role: .destructive) {
+                    Task { await clearSelected() }
+                }
+                Button("取消", role: .cancel) {}
+            }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(model.preferredColorScheme)
     }
 
-    private func field(_ title: String, text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.footnote)
-                .foregroundStyle(LanTheme.secondary)
-            TextField(title, text: text)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .padding(12)
-                .lanGlassField(radius: 12)
-                .foregroundStyle(LanTheme.text)
+    private func clearSelected() async {
+        if clearHistory {
+            model.history.clear()
         }
+        await BrowsingDataCleaner.clear(history: model.history, cookies: clearCookies, cache: clearCache)
+        model.flash("已清除所选数据", good: true)
     }
 }

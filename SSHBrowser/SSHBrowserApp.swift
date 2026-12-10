@@ -9,6 +9,8 @@ struct SSHBrowserApp: App {
             BrowserChrome()
                 .environmentObject(model)
                 .environmentObject(model.routes)
+                .environmentObject(model.progress)
+                .environmentObject(model.prefs)
         }
     }
 }

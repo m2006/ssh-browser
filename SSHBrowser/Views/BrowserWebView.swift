@@ -1,5 +1,6 @@
 import Network
 import SwiftUI
+import UIKit
 import WebKit
 #if canImport(Translation)
 import Translation
@@ -7,9 +8,9 @@ import Translation
 
 struct BrowserWebView: UIViewRepresentable {
     var tabID: UUID
-    var url: URL
     var socksPort: UInt16?
     var proxyExpected: Bool
+    var desktopMode: Bool
     var command: BrowserCommand?
     var commandNonce: Int
     var onEvent: (WebViewEvent) -> Void
@@ -25,23 +26,26 @@ struct BrowserWebView: UIViewRepresentable {
         applyProxy(to: configuration.websiteDataStore, port: socksPort)
 
         let web = WKWebView(frame: .zero, configuration: configuration)
-        web.isOpaque = false
-        web.backgroundColor = .clear
-        web.scrollView.backgroundColor = .clear
+        web.isOpaque = true
+        web.backgroundColor = .systemBackground
+        web.scrollView.backgroundColor = .systemBackground
         web.allowsBackForwardNavigationGestures = true
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
+        if desktopMode {
+            web.customUserAgent = Coordinator.desktopUA
+        }
         context.coordinator.attach(web)
         context.coordinator.appliedPort = socksPort
         context.coordinator.proxyExpected = proxyExpected
-        context.coordinator.appliedNonce = commandNonce
+        context.coordinator.appliedNonce = -1 // force first command into updateUIView
+        context.coordinator.desktopMode = desktopMode
 
-        if proxyExpected && socksPort == nil {
-            context.coordinator.emit(.phase(.failed("SSH 代理还没有连上。")))
-        } else {
-            context.coordinator.emit(.phase(.loading))
-            web.load(URLRequest(url: url))
-        }
+        let refresh = UIRefreshControl()
+        refresh.addTarget(context.coordinator, action: #selector(Coordinator.handleRefresh(_:)), for: .valueChanged)
+        web.scrollView.refreshControl = refresh
+        context.coordinator.refreshControl = refresh
+
         return web
     }
 
@@ -50,6 +54,11 @@ struct BrowserWebView: UIViewRepresentable {
         context.coordinator.onEvent = onEvent
         context.coordinator.proxyExpected = proxyExpected
 
+        if context.coordinator.desktopMode != desktopMode {
+            context.coordinator.desktopMode = desktopMode
+            webView.customUserAgent = desktopMode ? Coordinator.desktopUA : nil
+        }
+
         let portChanged = context.coordinator.appliedPort != socksPort
         if portChanged {
             context.coordinator.appliedPort = socksPort
@@ -57,9 +66,11 @@ struct BrowserWebView: UIViewRepresentable {
             if proxyExpected && socksPort == nil {
                 webView.stopLoading()
                 context.coordinator.emit(.phase(.failed("SSH 代理还没有连上。")))
-            } else if context.coordinator.appliedNonce == commandNonce {
+                context.coordinator.emit(.loading(false, 0))
+            } else if context.coordinator.appliedNonce == commandNonce, webView.url != nil {
+                // Re-open current page through the new proxy without rebuilding the view.
                 context.coordinator.emit(.phase(.loading))
-                webView.load(URLRequest(url: url))
+                webView.reload()
             }
         }
 
@@ -88,21 +99,32 @@ struct BrowserWebView: UIViewRepresentable {
         case download(DownloadItem)
         case toast(String, Bool)
         case translated(Bool)
+        case snapshot(Data)
+        case openURL(URL, newTab: Bool)
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+        static let desktopUA =
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+
         var tabID: UUID
         var onEvent: (WebViewEvent) -> Void
         var appliedPort: UInt16?
         var appliedNonce = -1
         var proxyExpected = false
+        var desktopMode = false
         weak var webView: WKWebView?
+        weak var refreshControl: UIRefreshControl?
+
         private var progressObservation: NSKeyValueObservation?
         private var titleObservation: NSKeyValueObservation?
         private var urlObservation: NSKeyValueObservation?
         private var canBackObservation: NSKeyValueObservation?
         private var canForwardObservation: NSKeyValueObservation?
         private var loadingObservation: NSKeyValueObservation?
+        private var lastProgressSent = 0.0
+        private var lastProgressAt = Date.distantPast
+
         private var pendingDownloadURL: URL?
         private var pendingDownloadSource = ""
         private var pendingDownloadName = ""
@@ -115,7 +137,7 @@ struct BrowserWebView: UIViewRepresentable {
         func attach(_ web: WKWebView) {
             webView = web
             progressObservation = web.observe(\.estimatedProgress, options: [.new]) { [weak self] web, _ in
-                self?.emit(.loading(web.isLoading, web.estimatedProgress))
+                self?.emitProgress(web.isLoading, web.estimatedProgress)
             }
             titleObservation = web.observe(\.title, options: [.new]) { [weak self] web, _ in
                 self?.emit(.title(web.title ?? ""))
@@ -130,12 +152,35 @@ struct BrowserWebView: UIViewRepresentable {
                 self?.emit(.nav(canBack: web.canGoBack, canForward: web.canGoForward))
             }
             loadingObservation = web.observe(\.isLoading, options: [.new]) { [weak self] web, _ in
-                self?.emit(.loading(web.isLoading, web.estimatedProgress))
+                self?.emitProgress(web.isLoading, web.estimatedProgress)
             }
+        }
+
+        private func emitProgress(_ loading: Bool, _ progress: Double) {
+            let now = Date()
+            if loading, now.timeIntervalSince(lastProgressAt) < 0.08, abs(progress - lastProgressSent) < 0.03 {
+                return
+            }
+            lastProgressAt = now
+            lastProgressSent = progress
+            emit(.loading(loading, progress))
         }
 
         func emit(_ event: WebViewEvent) {
             DispatchQueue.main.async { self.onEvent(event) }
+        }
+
+        @objc func handleRefresh(_ control: UIRefreshControl) {
+            guard let webView else {
+                control.endRefreshing()
+                return
+            }
+            if proxyExpected && appliedPort == nil {
+                control.endRefreshing()
+                emit(.phase(.failed("SSH 代理还没有连上。")))
+                return
+            }
+            webView.reload()
         }
 
         func handle(_ command: BrowserCommand, webView: WKWebView) {
@@ -143,6 +188,7 @@ struct BrowserWebView: UIViewRepresentable {
             case .load(let url):
                 if proxyExpected && appliedPort == nil {
                     emit(.phase(.failed("SSH 代理还没有连上。")))
+                    emit(.loading(false, 0))
                     return
                 }
                 emit(.phase(.loading))
@@ -151,6 +197,7 @@ struct BrowserWebView: UIViewRepresentable {
             case .reload:
                 if proxyExpected && appliedPort == nil {
                     emit(.phase(.failed("SSH 代理还没有连上。")))
+                    emit(.loading(false, 0))
                     return
                 }
                 emit(.phase(.loading))
@@ -158,15 +205,17 @@ struct BrowserWebView: UIViewRepresentable {
             case .stop:
                 webView.stopLoading()
                 emit(.loading(false, webView.estimatedProgress))
+                emit(.phase(.ready))
             case .goBack:
                 if webView.canGoBack { webView.goBack() }
             case .goForward:
                 if webView.canGoForward { webView.goForward() }
-            case .find(let text):
+            case .find(let text, let backwards):
                 Task { @MainActor in
                     let config = WKFindConfiguration()
                     config.caseSensitive = false
                     config.wraps = true
+                    config.backwards = backwards
                     _ = try? await webView.find(text, configuration: config)
                 }
             case .clearFind:
@@ -178,17 +227,32 @@ struct BrowserWebView: UIViewRepresentable {
                 Task { await translatePage(webView) }
             case .restoreOriginal:
                 Task { await restorePage(webView) }
-            case .snapshot:
-                emit(.nav(canBack: webView.canGoBack, canForward: webView.canGoForward))
-                emit(.loading(webView.isLoading, webView.estimatedProgress))
-                if let url = webView.url { emit(.url(url)) }
-                emit(.title(webView.title ?? ""))
+            case .setDesktopMode(let enabled):
+                desktopMode = enabled
+                webView.customUserAgent = enabled ? Self.desktopUA : nil
+                if proxyExpected && appliedPort == nil {
+                    emit(.phase(.failed("SSH 代理还没有连上。")))
+                    return
+                }
+                emit(.phase(.loading))
+                webView.reload()
+            case .takeSnapshot:
+                captureSnapshot(webView)
+            }
+        }
+
+        private func captureSnapshot(_ webView: WKWebView) {
+            let config = WKSnapshotConfiguration()
+            config.rect = CGRect(origin: .zero, size: CGSize(width: webView.bounds.width, height: min(webView.bounds.height, webView.bounds.width * 1.35)))
+            webView.takeSnapshot(with: config) { [weak self] image, _ in
+                guard let image, let data = image.jpegData(compressionQuality: 0.55) else { return }
+                self?.emit(.snapshot(data))
             }
         }
 
         private func translatePage(_ webView: WKWebView) async {
             guard #available(iOS 26.0, *) else {
-                emit(.toast("本机整页翻译需要 iOS 26 及以上（你的系统可以）。当前系统版本不够。", false))
+                emit(.toast("本机整页翻译需要 iOS 26 及以上。", false))
                 return
             }
             #if canImport(Translation)
@@ -203,7 +267,8 @@ struct BrowserWebView: UIViewRepresentable {
                     acceptNode: function(node) {
                       if (!node.parentElement) return NodeFilter.FILTER_REJECT;
                       const tag = node.parentElement.tagName;
-                      if (['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','TEXTAREA'].includes(tag)) return NodeFilter.FILTER_REJECT;
+                      if (['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','TEXTAREA','INPUT'].includes(tag)) return NodeFilter.FILTER_REJECT;
+                      if (node.parentElement.isContentEditable) return NodeFilter.FILTER_REJECT;
                       const t = (node.nodeValue || '').replace(/\\s+/g,' ').trim();
                       if (!t) return NodeFilter.FILTER_REJECT;
                       return NodeFilter.FILTER_ACCEPT;
@@ -223,14 +288,13 @@ struct BrowserWebView: UIViewRepresentable {
                     emit(.toast("这一页没有可翻译的文字。", false))
                     return
                 }
-
                 let translated = try await OfflineTranslator.translate(texts)
                 let payloadData = try JSONSerialization.data(withJSONObject: translated)
                 let payload = String(data: payloadData, encoding: .utf8) ?? "[]"
                 let applyJS = """
                 (function(parts){
                   for (let i = 0; i < parts.length; i++) {
-                    const el = document.querySelector('[data-lan-t=\"' + i + '\"]');
+                    const el = document.querySelector('[data-lan-t="' + i + '"]');
                     if (!el) continue;
                     for (const node of el.childNodes) {
                       if (node.nodeType === Node.TEXT_NODE && node.nodeValue && node.nodeValue.replace(/\\s+/g,' ').trim()) {
@@ -281,18 +345,37 @@ struct BrowserWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            refreshControl?.endRefreshing()
             emit(.phase(.ready))
             emit(.nav(canBack: webView.canGoBack, canForward: webView.canGoForward))
             if let url = webView.url {
                 emit(.history(title: webView.title ?? url.host ?? "", url: url.absoluteString))
             }
+            // Soft snapshot for tab switcher; do not block UI.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.captureSnapshot(webView)
+            }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            refreshControl?.endRefreshing()
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled {
+                emit(.phase(.ready))
+                emit(.loading(false, webView.estimatedProgress))
+                return
+            }
             emit(.phase(.failed(webFailure(error, proxyExpected: proxyExpected))))
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            refreshControl?.endRefreshing()
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled {
+                emit(.phase(.ready))
+                emit(.loading(false, 0))
+                return
+            }
             emit(.phase(.failed(webFailure(error, proxyExpected: proxyExpected))))
         }
 
@@ -322,6 +405,25 @@ struct BrowserWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
             download.delegate = self
+        }
+
+        @available(iOS 15.0, *)
+        func webView(_ webView: WKWebView, contextMenuConfigurationFor elementInfo: WKContextMenuElementInfo, completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) {
+            guard let link = elementInfo.linkURL else {
+                completionHandler(nil)
+                return
+            }
+            let config = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+                let openNew = UIAction(title: "在新标签页打开", image: UIImage(systemName: "plus.square.on.square")) { _ in
+                    self?.emit(.openURL(link, newTab: true))
+                }
+                let copy = UIAction(title: "拷贝链接", image: UIImage(systemName: "doc.on.doc")) { _ in
+                    UIPasteboard.general.string = link.absoluteString
+                    self?.emit(.toast("已拷贝链接", true))
+                }
+                return UIMenu(title: "", children: [openNew, copy])
+            }
+            completionHandler(config)
         }
 
         func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
@@ -373,8 +475,6 @@ enum OfflineTranslator {
     @available(iOS 26.0, *)
     static func translate(_ texts: [String]) async throws -> [String] {
         #if canImport(Translation)
-        // Prefer TranslationSession when the SDK exposes a constructible session.
-        // Fallback path uses sequential translate through a temporary session created for en -> zh-Hans.
         let source = Locale.Language(identifier: "en")
         let target = Locale.Language(identifier: "zh-Hans")
         let session = TranslationSession(installedSource: source, target: target)
