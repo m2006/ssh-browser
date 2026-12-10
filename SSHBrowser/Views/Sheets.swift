@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -317,14 +318,18 @@ private struct FileShare: Identifiable {
 
 struct SettingsSheet: View {
     @EnvironmentObject private var model: BrowserModel
+    @EnvironmentObject private var routes: RouteCenter
+    @EnvironmentObject private var prefs: PreferencesStore
+    @EnvironmentObject private var startPage: StartPageStore
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClear = false
     @State private var clearHistory = true
     @State private var clearCookies = true
     @State private var clearCache = true
 
-    private var routes: RouteCenter { model.routes }
-    private var prefs: PreferencesStore { model.prefs }
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.0"
+    }
 
     var body: some View {
         NavigationStack {
@@ -359,9 +364,15 @@ struct SettingsSheet: View {
                 }
 
                 Section {
-                    Picker("线路", selection: Binding(get: { routes.mode }, set: { routes.mode = $0 })) {
-                        ForEach(RouteMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
+                    NavigationLink {
+                        ProxySettingsView()
+                            .environmentObject(model)
+                    } label: {
+                        HStack {
+                            Text("代理")
+                            Spacer()
+                            Text(routes.modeSummary)
+                                .foregroundStyle(.secondary)
                         }
                     }
                     LabeledContent("状态") {
@@ -369,36 +380,10 @@ struct SettingsSheet: View {
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.trailing)
                     }
-                    TextField("服务器", text: Binding(get: { routes.host }, set: { routes.host = $0 }))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                    TextField("端口", text: Binding(get: { routes.portText }, set: { routes.portText = $0 }))
-                        .keyboardType(.numberPad)
-                    TextField("用户名", text: Binding(get: { routes.username }, set: { routes.username = $0 }))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("密码", text: Binding(get: { routes.password }, set: { routes.password = $0 }))
-                    TextField("未加密私钥（OpenSSH Ed25519 / RSA）", text: Binding(get: { routes.privateKey }, set: { routes.privateKey = $0 }), axis: .vertical)
-                        .lineLimit(3...8)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.system(.footnote, design: .monospaced))
-                    Toggle("打开时自动连接", isOn: Binding(get: { prefs.autoConnectSSH }, set: { prefs.autoConnectSSH = $0 }))
-                    HStack {
-                        Button(routes.isConnecting ? "连接中…" : "连接") {
-                            Task { await routes.connect() }
-                        }
-                        .disabled(routes.isConnecting)
-                        Spacer()
-                        Button("断开", role: .destructive) {
-                            routes.disconnect()
-                        }
-                    }
                 } header: {
-                    Text("SSH 代理")
+                    Text("网络")
                 } footer: {
-                    Text("应用内 SOCKS 代理，不是系统 VPN。主机指纹目前不校验。密码和私钥保存在本机钥匙串。")
+                    Text("应用内代理，不是系统 VPN。选了代理但还没就绪时，不会偷偷直连目标网站。")
                 }
 
                 Section("搜索引擎") {
@@ -412,7 +397,13 @@ struct SettingsSheet: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Section("新标签页 / 主页") {
+                Section {
+                    NavigationLink {
+                        StartPageSettingsView()
+                            .environmentObject(model)
+                    } label: {
+                        Text("新标签页主题")
+                    }
                     Picker("新标签页", selection: Binding(get: { prefs.newTabMode }, set: { prefs.newTabMode = $0 })) {
                         ForEach(NewTabMode.allCases) { mode in
                             Text(mode.title).tag(mode)
@@ -424,15 +415,32 @@ struct SettingsSheet: View {
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
                     }
+                } header: {
+                    Text("新标签页 / 主页")
                 }
 
-                Section("外观") {
+                Section {
                     Picker("外观", selection: Binding(get: { prefs.appearance }, set: { prefs.appearance = $0 })) {
                         ForEach(AppearanceMode.allCases) { mode in
                             Text(mode.title).tag(mode)
                         }
                     }
                     .pickerStyle(.segmented)
+
+                    Picker("网页深色", selection: Binding(get: { prefs.webDarkMode }, set: { prefs.webDarkMode = $0 })) {
+                        ForEach(WebDarkMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    Text(prefs.webDarkMode.detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+
+                    Toggle("强制深色（不支持深色的网站）", isOn: Binding(get: { prefs.forceWebDark }, set: { prefs.forceWebDark = $0 }))
+                } header: {
+                    Text("外观")
+                } footer: {
+                    Text("网页深色优先让站点自己的 prefers-color-scheme 生效。强制深色只在本机改样式，不会把页面发给第三方；图片和视频会尽量还原，复杂页面仍可能不完美。")
                 }
 
                 Section {
@@ -450,8 +458,8 @@ struct SettingsSheet: View {
                 }
 
                 Section("关于") {
-                    LabeledContent("版本", value: "1.1.0")
-                    Text("澜浏览器是带应用内 SSH 代理的完整浏览器，不是系统 VPN，也不是 Google 官方 Chrome。网页翻译用本机翻译，不会把页面发给第三方翻译网站。")
+                    LabeledContent("版本", value: appVersion)
+                    Text("澜浏览器是带应用内代理的完整浏览器，不是系统 VPN，也不是 Google 官方 Chrome。网页翻译用本机翻译，不会把页面发给第三方翻译网站。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -485,5 +493,288 @@ struct SettingsSheet: View {
             }
         }
         model.flash("已清除所选数据", good: true)
+    }
+}
+
+struct ProxySettingsView: View {
+    @EnvironmentObject private var model: BrowserModel
+    @EnvironmentObject private var routes: RouteCenter
+    @EnvironmentObject private var prefs: PreferencesStore
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("线路", selection: Binding(get: { routes.mode }, set: { routes.mode = $0 })) {
+                    ForEach(RouteMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.inline)
+                Text(routes.mode.detail)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                LabeledContent("状态") {
+                    Text(routes.status)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                }
+            } header: {
+                Text("代理方式")
+            }
+
+            if routes.mode == .ssh {
+                Section {
+                    TextField("服务器", text: Binding(get: { routes.host }, set: { routes.host = $0 }))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    TextField("端口", text: Binding(get: { routes.portText }, set: { routes.portText = $0 }))
+                        .keyboardType(.numberPad)
+                    TextField("用户名", text: Binding(get: { routes.username }, set: { routes.username = $0 }))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("密码", text: Binding(get: { routes.password }, set: { routes.password = $0 }))
+                    TextField("未加密私钥（OpenSSH Ed25519 / RSA）", text: Binding(get: { routes.privateKey }, set: { routes.privateKey = $0 }), axis: .vertical)
+                        .lineLimit(3...8)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.system(.footnote, design: .monospaced))
+                    Toggle("打开时自动连接", isOn: Binding(get: { prefs.autoConnectSSH }, set: { prefs.autoConnectSSH = $0 }))
+                    HStack {
+                        Button(routes.isConnecting ? "连接中…" : "连接") {
+                            Task { await routes.connect() }
+                        }
+                        .disabled(routes.isConnecting)
+                        Spacer()
+                        Button("断开", role: .destructive) {
+                            routes.disconnect()
+                        }
+                    }
+                } header: {
+                    Text("我的 SSH")
+                } footer: {
+                    Text("应用内本地 SOCKS，不是系统 VPN。主机指纹目前不校验。密码和私钥保存在本机钥匙串。手动断开后，本次前台不会立刻自动重连。")
+                }
+            }
+
+            if routes.mode == .httpProxy {
+                Section {
+                    TextField("主机", text: Binding(get: { routes.httpHost }, set: {
+                        routes.httpHost = $0
+                        routes.saveExternalProxySecrets()
+                    }))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    TextField("端口", text: Binding(get: { routes.httpPortText }, set: {
+                        routes.httpPortText = $0
+                        routes.saveExternalProxySecrets()
+                    }))
+                    .keyboardType(.numberPad)
+                    TextField("用户名（可选）", text: Binding(get: { routes.httpUsername }, set: {
+                        routes.httpUsername = $0
+                        routes.saveExternalProxySecrets()
+                    }))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    SecureField("密码（可选）", text: Binding(get: { routes.httpPassword }, set: {
+                        routes.httpPassword = $0
+                        routes.saveExternalProxySecrets()
+                    }))
+                } header: {
+                    Text("HTTP 代理")
+                } footer: {
+                    Text("使用系统 ProxyConfiguration 的 HTTP CONNECT。只填你自己的代理服务器；不要订阅第三方公共列表。用户名密码会交给系统代理配置。")
+                }
+            }
+
+            if routes.mode == .socks5Proxy {
+                Section {
+                    TextField("主机", text: Binding(get: { routes.socks5Host }, set: {
+                        routes.socks5Host = $0
+                        routes.saveExternalProxySecrets()
+                    }))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    TextField("端口", text: Binding(get: { routes.socks5PortText }, set: {
+                        routes.socks5PortText = $0
+                        routes.saveExternalProxySecrets()
+                    }))
+                    .keyboardType(.numberPad)
+                    TextField("用户名（可选）", text: Binding(get: { routes.socks5Username }, set: {
+                        routes.socks5Username = $0
+                        routes.saveExternalProxySecrets()
+                    }))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    SecureField("密码（可选）", text: Binding(get: { routes.socks5Password }, set: {
+                        routes.socks5Password = $0
+                        routes.saveExternalProxySecrets()
+                    }))
+                } header: {
+                    Text("SOCKS5 代理")
+                } footer: {
+                    Text("直接配给 WebView，不再套一层 SSH。只填你自己的 SOCKS5 服务器。")
+                }
+            }
+        }
+        .navigationTitle("代理")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct StartPageSettingsView: View {
+    @EnvironmentObject private var model: BrowserModel
+    @EnvironmentObject private var startPage: StartPageStore
+    @State private var photoItem: PhotosPickerItem?
+    @State private var editingShortcut: StartShortcut?
+    @State private var draftTitle = ""
+    @State private var draftURL = ""
+    @State private var showAddShortcut = false
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("背景", selection: Binding(get: { startPage.backgroundKind }, set: { kind in
+                    if kind != .customImage {
+                        startPage.backgroundKind = kind
+                    } else if startPage.customImage != nil {
+                        startPage.backgroundKind = .customImage
+                    }
+                })) {
+                    ForEach(StartBackgroundKind.allCases.filter { $0 != .customImage }) { kind in
+                        Text(kind.title).tag(kind)
+                    }
+                    if startPage.customImage != nil {
+                        Text(StartBackgroundKind.customImage.title).tag(StartBackgroundKind.customImage)
+                    }
+                }
+                PhotosPicker(selection: $photoItem, matching: .images, photoLibrary: .shared()) {
+                    Label(startPage.customImage == nil ? "从相册选择背景" : "更换相册背景", systemImage: "photo")
+                }
+                if startPage.customImage != nil {
+                    Button("移除相册背景", role: .destructive) {
+                        startPage.clearCustomImage()
+                    }
+                }
+            } header: {
+                Text("背景")
+            } footer: {
+                Text("内置纯色和柔和渐变；也可以选一张相册图片。背景只保存在本机。")
+            }
+
+            Section("显示内容") {
+                Toggle("显示时间日期", isOn: Binding(get: { startPage.showClock }, set: { startPage.showClock = $0 }))
+                Toggle("显示「澜浏览器」标题", isOn: Binding(get: { startPage.showTitle }, set: { startPage.showTitle = $0 }))
+                Toggle("显示快捷方式", isOn: Binding(get: { startPage.showShortcuts }, set: { startPage.showShortcuts = $0 }))
+            }
+
+            Section {
+                ForEach(startPage.shortcuts) { item in
+                    Button {
+                        editingShortcut = item
+                        draftTitle = item.title
+                        draftURL = item.url
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title).foregroundStyle(.primary)
+                            Text(item.url)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .swipeActions {
+                        Button(role: .destructive) {
+                            startPage.removeShortcut(item.id)
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
+                }
+                Button {
+                    draftTitle = ""
+                    draftURL = ""
+                    showAddShortcut = true
+                } label: {
+                    Label("添加快捷方式", systemImage: "plus")
+                }
+                Button("恢复默认快捷方式") {
+                    startPage.resetShortcuts()
+                }
+            } header: {
+                Text("快捷方式")
+            } footer: {
+                Text("新标签页中间可以切换搜索引擎；这里的快捷方式可以自己增删改名。")
+            }
+        }
+        .navigationTitle("新标签页主题")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self),
+                   let image = UIImage(data: data) {
+                    if startPage.saveCustomImage(image) {
+                        model.flash("已更新新标签页背景", good: true)
+                    } else {
+                        model.flash("保存背景失败", good: false)
+                    }
+                }
+                photoItem = nil
+            }
+        }
+        .sheet(item: $editingShortcut) { item in
+            NavigationStack {
+                Form {
+                    TextField("名称", text: $draftTitle)
+                    TextField("网址", text: $draftURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                }
+                .navigationTitle("编辑快捷方式")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { editingShortcut = nil }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") {
+                            startPage.updateShortcut(item.id, title: draftTitle, url: draftURL)
+                            editingShortcut = nil
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showAddShortcut) {
+            NavigationStack {
+                Form {
+                    TextField("名称", text: $draftTitle)
+                    TextField("网址", text: $draftURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                }
+                .navigationTitle("添加快捷方式")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { showAddShortcut = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("添加") {
+                            startPage.addShortcut(title: draftTitle, url: draftURL)
+                            showAddShortcut = false
+                        }
+                        .disabled(draftURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
     }
 }

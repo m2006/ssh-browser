@@ -8,10 +8,12 @@ import Translation
 
 struct BrowserWebView: UIViewRepresentable {
     var tabID: UUID
-    var socksPort: UInt16?
+    var proxySpec: BrowserProxySpec?
     var proxyExpected: Bool
     var desktopMode: Bool
     var isIncognito: Bool
+    var wantsWebDark: Bool
+    var forceWebDark: Bool
     var command: BrowserCommand?
     var commandNonce: Int
     var onEvent: (WebViewEvent) -> Void
@@ -24,7 +26,7 @@ struct BrowserWebView: UIViewRepresentable {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = isIncognito ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore.default()
         configuration.allowsInlineMediaPlayback = true
-        applyProxy(to: configuration.websiteDataStore, port: socksPort)
+        Self.applyProxy(to: configuration.websiteDataStore, spec: proxySpec)
 
         let web = WKWebView(frame: .zero, configuration: configuration)
         web.isOpaque = true
@@ -37,10 +39,13 @@ struct BrowserWebView: UIViewRepresentable {
             web.customUserAgent = Coordinator.desktopUA
         }
         context.coordinator.attach(web)
-        context.coordinator.appliedPort = socksPort
+        context.coordinator.appliedSpec = proxySpec
         context.coordinator.proxyExpected = proxyExpected
         context.coordinator.appliedNonce = -1 // force first command into updateUIView
         context.coordinator.desktopMode = desktopMode
+        context.coordinator.wantsWebDark = wantsWebDark
+        context.coordinator.forceWebDark = forceWebDark
+        Self.applyWebAppearance(to: web, wantsDark: wantsWebDark)
 
         let refresh = UIRefreshControl()
         refresh.addTarget(context.coordinator, action: #selector(Coordinator.handleRefresh(_:)), for: .valueChanged)
@@ -60,13 +65,22 @@ struct BrowserWebView: UIViewRepresentable {
             webView.customUserAgent = desktopMode ? Coordinator.desktopUA : nil
         }
 
-        let portChanged = context.coordinator.appliedPort != socksPort
-        if portChanged {
-            context.coordinator.appliedPort = socksPort
-            applyProxy(to: webView.configuration.websiteDataStore, port: socksPort)
-            if proxyExpected && socksPort == nil {
+        if context.coordinator.wantsWebDark != wantsWebDark || context.coordinator.forceWebDark != forceWebDark {
+            context.coordinator.wantsWebDark = wantsWebDark
+            context.coordinator.forceWebDark = forceWebDark
+            Self.applyWebAppearance(to: webView, wantsDark: wantsWebDark)
+            if webView.url != nil {
+                Task { await context.coordinator.applyForceDarkIfNeeded(webView) }
+            }
+        }
+
+        let specChanged = context.coordinator.appliedSpec != proxySpec
+        if specChanged {
+            context.coordinator.appliedSpec = proxySpec
+            Self.applyProxy(to: webView.configuration.websiteDataStore, spec: proxySpec)
+            if proxyExpected && proxySpec == nil {
                 webView.stopLoading()
-                context.coordinator.emit(.phase(.failed("SSH 代理还没有连上。")))
+                context.coordinator.emit(.phase(.failed("代理还没有就绪。")))
                 context.coordinator.emit(.loading(false, 0))
             } else if context.coordinator.appliedNonce == commandNonce, webView.url != nil {
                 // Re-open current page through the new proxy without rebuilding the view.
@@ -81,12 +95,45 @@ struct BrowserWebView: UIViewRepresentable {
         context.coordinator.handle(command, webView: webView)
     }
 
-    private func applyProxy(to store: WKWebsiteDataStore, port: UInt16?) {
-        if let port, let endpointPort = NWEndpoint.Port(rawValue: port) {
+    static func applyWebAppearance(to webView: WKWebView, wantsDark: Bool) {
+        webView.overrideUserInterfaceStyle = wantsDark ? .dark : .unspecified
+    }
+
+    static func applyProxy(to store: WKWebsiteDataStore, spec: BrowserProxySpec?) {
+        guard let spec else {
+            store.proxyConfigurations = []
+            return
+        }
+        switch spec {
+        case .localSocks(let port):
+            guard let endpointPort = NWEndpoint.Port(rawValue: port) else {
+                store.proxyConfigurations = []
+                return
+            }
             let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: endpointPort)
             store.proxyConfigurations = [ProxyConfiguration(socksv5Proxy: endpoint)]
-        } else {
-            store.proxyConfigurations = []
+        case .remoteSocks(let host, let port, let username, let password):
+            guard let endpointPort = NWEndpoint.Port(rawValue: port) else {
+                store.proxyConfigurations = []
+                return
+            }
+            let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: endpointPort)
+            let config = ProxyConfiguration(socksv5Proxy: endpoint)
+            if !username.isEmpty {
+                config.applyCredential(username: username, password: password)
+            }
+            store.proxyConfigurations = [config]
+        case .httpConnect(let host, let port, let username, let password):
+            guard let endpointPort = NWEndpoint.Port(rawValue: port) else {
+                store.proxyConfigurations = []
+                return
+            }
+            let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: endpointPort)
+            let config = ProxyConfiguration(httpCONNECTProxy: endpoint)
+            if !username.isEmpty {
+                config.applyCredential(username: username, password: password)
+            }
+            store.proxyConfigurations = [config]
         }
     }
 
@@ -111,10 +158,12 @@ struct BrowserWebView: UIViewRepresentable {
 
         var tabID: UUID
         var onEvent: (WebViewEvent) -> Void
-        var appliedPort: UInt16?
+        var appliedSpec: BrowserProxySpec?
         var appliedNonce = -1
         var proxyExpected = false
         var desktopMode = false
+        var wantsWebDark = false
+        var forceWebDark = false
         weak var webView: WKWebView?
         weak var refreshControl: UIRefreshControl?
 
@@ -177,9 +226,9 @@ struct BrowserWebView: UIViewRepresentable {
                 control.endRefreshing()
                 return
             }
-            if proxyExpected && appliedPort == nil {
+            if proxyExpected && appliedSpec == nil {
                 control.endRefreshing()
-                emit(.phase(.failed("SSH 代理还没有连上。")))
+                emit(.phase(.failed("代理还没有就绪。")))
                 return
             }
             webView.reload()
@@ -188,8 +237,8 @@ struct BrowserWebView: UIViewRepresentable {
         func handle(_ command: BrowserCommand, webView: WKWebView) {
             switch command {
             case .load(let url):
-                if proxyExpected && appliedPort == nil {
-                    emit(.phase(.failed("SSH 代理还没有连上。")))
+                if proxyExpected && appliedSpec == nil {
+                    emit(.phase(.failed("代理还没有就绪。")))
                     emit(.loading(false, 0))
                     return
                 }
@@ -197,8 +246,8 @@ struct BrowserWebView: UIViewRepresentable {
                 emit(.translated(false))
                 webView.load(URLRequest(url: url))
             case .reload:
-                if proxyExpected && appliedPort == nil {
-                    emit(.phase(.failed("SSH 代理还没有连上。")))
+                if proxyExpected && appliedSpec == nil {
+                    emit(.phase(.failed("代理还没有就绪。")))
                     emit(.loading(false, 0))
                     return
                 }
@@ -232,8 +281,8 @@ struct BrowserWebView: UIViewRepresentable {
             case .setDesktopMode(let enabled):
                 desktopMode = enabled
                 webView.customUserAgent = enabled ? Self.desktopUA : nil
-                if proxyExpected && appliedPort == nil {
-                    emit(.phase(.failed("SSH 代理还没有连上。")))
+                if proxyExpected && appliedSpec == nil {
+                    emit(.phase(.failed("代理还没有就绪。")))
                     return
                 }
                 emit(.phase(.loading))
@@ -243,6 +292,54 @@ struct BrowserWebView: UIViewRepresentable {
             case .probeGoogleIdentity:
                 Task { await probeGoogleIdentity(webView) }
             }
+        }
+
+
+        func applyForceDarkIfNeeded(_ webView: WKWebView) async {
+            let js: String
+            if wantsWebDark && forceWebDark {
+                js = """
+                (function(){
+                  if (document.getElementById('lan-force-dark')) return true;
+                  const style = document.createElement('style');
+                  style.id = 'lan-force-dark';
+                  style.textContent = `
+                    html { background: #111 !important; }
+                    html.lan-force-dark, html.lan-force-dark body {
+                      background-color: #111 !important;
+                      color: #e8e8e8 !important;
+                    }
+                    html.lan-force-dark {
+                      filter: invert(1) hue-rotate(180deg);
+                    }
+                    html.lan-force-dark img,
+                    html.lan-force-dark video,
+                    html.lan-force-dark picture,
+                    html.lan-force-dark canvas,
+                    html.lan-force-dark svg,
+                    html.lan-force-dark embed,
+                    html.lan-force-dark object,
+                    html.lan-force-dark iframe,
+                    html.lan-force-dark [style*="background-image"] {
+                      filter: invert(1) hue-rotate(180deg) !important;
+                    }
+                  `;
+                  document.documentElement.classList.add('lan-force-dark');
+                  document.documentElement.appendChild(style);
+                  return true;
+                })();
+                """
+            } else {
+                js = """
+                (function(){
+                  const style = document.getElementById('lan-force-dark');
+                  if (style) style.remove();
+                  document.documentElement.classList.remove('lan-force-dark');
+                  return true;
+                })();
+                """
+            }
+            _ = try? await webView.evaluateJavaScript(js)
         }
 
         private func probeGoogleIdentity(_ webView: WKWebView) async {
@@ -384,6 +481,7 @@ struct BrowserWebView: UIViewRepresentable {
             if let url = webView.url {
                 emit(.history(title: webView.title ?? url.host ?? "", url: url.absoluteString))
             }
+            Task { await self.applyForceDarkIfNeeded(webView) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 self?.captureSnapshot(webView)
             }
@@ -538,7 +636,7 @@ private func webFailure(_ error: Error, proxyExpected: Bool) -> String {
         return "这次打开被取消了。"
     }
     if proxyExpected {
-        return "网页没有通过你的 SSH 代理打开。确认设置里的 SSH 仍显示已连上，再点重新打开。"
+        return "网页没有通过当前代理打开。确认设置 → 代理里的线路已就绪，再点重新打开。"
     }
     if let url = error as? URLError {
         switch url.code {

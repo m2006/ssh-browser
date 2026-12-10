@@ -141,6 +141,7 @@ final class BrowserModel: ObservableObject {
 
     let routes: RouteCenter
     let prefs: PreferencesStore
+    let startPage: StartPageStore
     let bookmarks: BookmarkStore
     let history: HistoryStore
     let downloads: DownloadStore
@@ -153,6 +154,7 @@ final class BrowserModel: ObservableObject {
         let routes = RouteCenter()
         self.routes = routes
         self.prefs = PreferencesStore()
+        self.startPage = StartPageStore()
         self.bookmarks = BookmarkStore()
         self.history = HistoryStore()
         self.downloads = DownloadStore()
@@ -364,17 +366,14 @@ final class BrowserModel: ObservableObject {
         }
     }
 
-    var proxyPort: UInt16? {
-        routes.mode == .ssh ? routes.socksPort : nil
-    }
+    var proxyExpected: Bool { routes.proxyExpected }
 
-    var proxyExpected: Bool {
-        routes.mode == .ssh
-    }
+    var proxyReady: Bool { routes.proxyReady }
 
-    var sshReady: Bool {
-        routes.mode != .ssh || routes.socksPort != nil
-    }
+    var activeProxySpec: BrowserProxySpec? { routes.activeProxySpec }
+
+    /// Kept for call sites that still say sshReady; means “proxy lane is ready”.
+    var sshReady: Bool { routes.proxyReady }
 
     func addressSuggestions(for draft: String) -> [Suggestion] {
         let q = draft.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

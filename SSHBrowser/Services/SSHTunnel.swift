@@ -8,19 +8,39 @@ import NIOSSH
 enum RouteMode: String, Codable, CaseIterable, Identifiable {
     case direct
     case ssh
+    case httpProxy
+    case socks5Proxy
+
     var id: String { rawValue }
+
     var title: String {
         switch self {
         case .direct: return "直连"
         case .ssh: return "我的 SSH"
+        case .httpProxy: return "HTTP 代理"
+        case .socks5Proxy: return "SOCKS5 代理"
         }
     }
+
     var detail: String {
         switch self {
         case .direct: return "网页直接走手机网络打开。"
-        case .ssh: return "网页先到你自己的服务器，再由它去打开目标网站。这不是系统 VPN。"
+        case .ssh: return "网页先到你自己的 SSH 服务器，再由它去打开目标网站。这不是系统 VPN。"
+        case .httpProxy: return "网页经你自己的 HTTP CONNECT 代理服务器打开。不要填公共订阅，只填你自己的主机。"
+        case .socks5Proxy: return "网页经你自己的 SOCKS5 代理服务器打开。不要填公共订阅，只填你自己的主机。"
         }
     }
+
+    var needsProxyConfig: Bool {
+        self != .direct
+    }
+}
+
+/// What WKWebView should use for `proxyConfigurations`.
+enum BrowserProxySpec: Equatable {
+    case localSocks(UInt16)
+    case remoteSocks(host: String, port: UInt16, username: String, password: String)
+    case httpConnect(host: String, port: UInt16, username: String, password: String)
 }
 
 final class RouteGate: @unchecked Sendable {
@@ -50,14 +70,30 @@ final class RouteCenter: ObservableObject {
                 suppressAutoConnect = false
             }
             persist()
+            refreshStatusForCurrentMode()
             apply()
         }
     }
+
+    // SSH
     @Published var host = ""
     @Published var portText = "22"
     @Published var username = ""
     @Published var password = ""
     @Published var privateKey = ""
+
+    // HTTP CONNECT proxy
+    @Published var httpHost = ""
+    @Published var httpPortText = "8080"
+    @Published var httpUsername = ""
+    @Published var httpPassword = ""
+
+    // External SOCKS5 proxy
+    @Published var socks5Host = ""
+    @Published var socks5PortText = "1080"
+    @Published var socks5Username = ""
+    @Published var socks5Password = ""
+
     @Published var status = "未连接"
     @Published private(set) var socksPort: UInt16?
     @Published private(set) var isConnecting = false
@@ -76,7 +112,88 @@ final class RouteCenter: ObservableObject {
         username = UserDefaults.standard.string(forKey: "lan.browser.ssh.user") ?? ""
         password = KeychainStore.load(account: "ssh-password") ?? ""
         privateKey = KeychainStore.load(account: "ssh-key") ?? ""
+
+        httpHost = UserDefaults.standard.string(forKey: "lan.browser.http.host") ?? ""
+        httpPortText = UserDefaults.standard.string(forKey: "lan.browser.http.port") ?? "8080"
+        httpUsername = UserDefaults.standard.string(forKey: "lan.browser.http.user") ?? ""
+        httpPassword = KeychainStore.load(account: "http-proxy-password") ?? ""
+
+        socks5Host = UserDefaults.standard.string(forKey: "lan.browser.socks5.host") ?? ""
+        socks5PortText = UserDefaults.standard.string(forKey: "lan.browser.socks5.port") ?? "1080"
+        socks5Username = UserDefaults.standard.string(forKey: "lan.browser.socks5.user") ?? ""
+        socks5Password = KeychainStore.load(account: "socks5-proxy-password") ?? ""
+
+        refreshStatusForCurrentMode()
         apply()
+    }
+
+    var modeSummary: String { mode.title }
+
+    var httpConfigured: Bool {
+        !httpHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && UInt16(httpPortText.trimmingCharacters(in: .whitespacesAndNewlines)) != nil
+    }
+
+    var socks5Configured: Bool {
+        !socks5Host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && UInt16(socks5PortText.trimmingCharacters(in: .whitespacesAndNewlines)) != nil
+    }
+
+    /// Fail-closed: selected proxy must be ready before any page load.
+    var proxyReady: Bool {
+        switch mode {
+        case .direct:
+            return true
+        case .ssh:
+            return socksPort != nil
+        case .httpProxy:
+            return httpConfigured
+        case .socks5Proxy:
+            return socks5Configured
+        }
+    }
+
+    var proxyExpected: Bool { mode.needsProxyConfig }
+
+    var activeProxySpec: BrowserProxySpec? {
+        switch mode {
+        case .direct:
+            return nil
+        case .ssh:
+            guard let socksPort else { return nil }
+            return .localSocks(socksPort)
+        case .httpProxy:
+            guard httpConfigured,
+                  let port = UInt16(httpPortText.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+            return .httpConnect(
+                host: httpHost.trimmingCharacters(in: .whitespacesAndNewlines),
+                port: port,
+                username: httpUsername.trimmingCharacters(in: .whitespacesAndNewlines),
+                password: httpPassword
+            )
+        case .socks5Proxy:
+            guard socks5Configured,
+                  let port = UInt16(socks5PortText.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+            return .remoteSocks(
+                host: socks5Host.trimmingCharacters(in: .whitespacesAndNewlines),
+                port: port,
+                username: socks5Username.trimmingCharacters(in: .whitespacesAndNewlines),
+                password: socks5Password
+            )
+        }
+    }
+
+    var blockedReason: String {
+        switch mode {
+        case .direct:
+            return ""
+        case .ssh:
+            return "打开设置 → 代理，填写你自己的 SSH 服务器并连接。选了「我的 SSH」时不会直连目标网站。"
+        case .httpProxy:
+            return "打开设置 → 代理，填写你自己的 HTTP 代理主机和端口。没配好时不会直连目标网站。"
+        case .socks5Proxy:
+            return "打开设置 → 代理，填写你自己的 SOCKS5 代理主机和端口。没配好时不会直连目标网站。"
+        }
     }
 
     var canAutoConnect: Bool {
@@ -96,6 +213,7 @@ final class RouteCenter: ObservableObject {
     }
 
     func connect(automatic: Bool = false) async {
+        guard mode == .ssh else { return }
         guard !isConnecting else { return }
         if !automatic {
             suppressAutoConnect = false
@@ -139,15 +257,55 @@ final class RouteCenter: ObservableObject {
         apply()
     }
 
+    func saveExternalProxySecrets() {
+        try? KeychainStore.save(httpPassword, account: "http-proxy-password")
+        try? KeychainStore.save(socks5Password, account: "socks5-proxy-password")
+        persist()
+        refreshStatusForCurrentMode()
+        apply()
+    }
+
+    func refreshStatusForCurrentMode() {
+        switch mode {
+        case .direct:
+            status = "直连 · 走手机网络"
+        case .ssh:
+            if let socksPort {
+                status = "已连上，本地 SOCKS \(socksPort)"
+            } else if isConnecting {
+                // keep connecting text
+            } else if status.hasPrefix("连接失败") || status.hasPrefix("自动连接失败") || status == "已断开" {
+                // keep
+            } else {
+                status = "未连接"
+            }
+        case .httpProxy:
+            status = httpConfigured
+                ? "HTTP 代理已配置 · \(httpHost.trimmingCharacters(in: .whitespacesAndNewlines)):\(httpPortText)"
+                : "HTTP 代理未配置完整"
+        case .socks5Proxy:
+            status = socks5Configured
+                ? "SOCKS5 代理已配置 · \(socks5Host.trimmingCharacters(in: .whitespacesAndNewlines)):\(socks5PortText)"
+                : "SOCKS5 代理未配置完整"
+        }
+    }
+
     private func persist() {
         defaults.set(mode.rawValue, forKey: "lan.browser.route.mode")
         defaults.set(host, forKey: "lan.browser.ssh.host")
         defaults.set(portText, forKey: "lan.browser.ssh.port")
         defaults.set(username, forKey: "lan.browser.ssh.user")
+        defaults.set(httpHost, forKey: "lan.browser.http.host")
+        defaults.set(httpPortText, forKey: "lan.browser.http.port")
+        defaults.set(httpUsername, forKey: "lan.browser.http.user")
+        defaults.set(socks5Host, forKey: "lan.browser.socks5.host")
+        defaults.set(socks5PortText, forKey: "lan.browser.socks5.port")
+        defaults.set(socks5Username, forKey: "lan.browser.socks5.user")
     }
 
     private func apply() {
         gate.update(mode: mode, port: mode == .ssh ? socksPort : nil)
+        objectWillChange.send()
     }
 }
 

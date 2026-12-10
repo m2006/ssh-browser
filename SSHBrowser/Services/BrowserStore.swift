@@ -113,6 +113,12 @@ final class PreferencesStore: ObservableObject {
     @Published var appearance: AppearanceMode {
         didSet { defaults.set(appearance.rawValue, forKey: Keys.appearance) }
     }
+    @Published var webDarkMode: WebDarkMode {
+        didSet { defaults.set(webDarkMode.rawValue, forKey: Keys.webDarkMode) }
+    }
+    @Published var forceWebDark: Bool {
+        didSet { defaults.set(forceWebDark, forKey: Keys.forceWebDark) }
+    }
     @Published var autoConnectSSH: Bool {
         didSet { defaults.set(autoConnectSSH, forKey: Keys.autoConnect) }
     }
@@ -124,6 +130,8 @@ final class PreferencesStore: ObservableObject {
         static let newTabMode = "lan.browser.prefs.newTabMode"
         static let homepage = "lan.browser.prefs.homepage"
         static let appearance = "lan.browser.prefs.appearance"
+        static let webDarkMode = "lan.browser.prefs.webDarkMode"
+        static let forceWebDark = "lan.browser.prefs.forceWebDark"
         static let autoConnect = "lan.browser.prefs.autoConnect"
     }
 
@@ -132,6 +140,12 @@ final class PreferencesStore: ObservableObject {
         newTabMode = NewTabMode(rawValue: defaults.string(forKey: Keys.newTabMode) ?? "") ?? .startPage
         homepage = defaults.string(forKey: Keys.homepage) ?? "https://www.bing.com"
         appearance = AppearanceMode(rawValue: defaults.string(forKey: Keys.appearance) ?? "") ?? .system
+        webDarkMode = WebDarkMode(rawValue: defaults.string(forKey: Keys.webDarkMode) ?? "") ?? .matchAppearance
+        if defaults.object(forKey: Keys.forceWebDark) == nil {
+            forceWebDark = false
+        } else {
+            forceWebDark = defaults.bool(forKey: Keys.forceWebDark)
+        }
         if defaults.object(forKey: Keys.autoConnect) == nil {
             autoConnectSSH = true
         } else {
@@ -141,6 +155,20 @@ final class PreferencesStore: ObservableObject {
 
     var homepageURL: URL {
         AddressBar.resolve(homepage, engine: searchEngine)
+    }
+
+    /// Whether the web content should request / force a dark appearance right now.
+    func wantsWebDark(preferredScheme: ColorScheme?) -> Bool {
+        switch webDarkMode {
+        case .off:
+            return false
+        case .alwaysDark:
+            return true
+        case .matchAppearance:
+            if let preferredScheme { return preferredScheme == .dark }
+            // Follow system when appearance is .system
+            return UITraitCollection.current.userInterfaceStyle == .dark
+        }
     }
 }
 

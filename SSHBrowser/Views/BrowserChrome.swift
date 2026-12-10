@@ -9,13 +9,15 @@ struct BrowserChrome: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            topChrome
+            if !model.activeTab.isStartPage {
+                topChrome
+            }
             ZStack {
                 webStack
-                if !model.sshReady && !model.activeTab.isStartPage {
+                if !model.proxyReady && !model.activeTab.isStartPage {
                     statusOverlay(
-                        title: "SSH 代理还没有连上",
-                        message: "打开设置，填写你自己的服务器并连接。选了「我的 SSH」时不会直连目标网站。"
+                        title: "代理还没有就绪",
+                        message: model.routes.blockedReason
                     )
                 } else if case .failed(let message) = model.activeTab.phase, !model.activeTab.isStartPage {
                     statusOverlay(title: "网页没有打开", message: message, retry: true)
@@ -54,7 +56,13 @@ struct BrowserChrome: View {
         .sheet(isPresented: $model.showBookmarks) { BookmarksSheet().environmentObject(model) }
         .sheet(isPresented: $model.showHistory) { HistorySheet().environmentObject(model) }
         .sheet(isPresented: $model.showDownloads) { DownloadsSheet().environmentObject(model) }
-        .sheet(isPresented: $model.showSettings) { SettingsSheet().environmentObject(model) }
+        .sheet(isPresented: $model.showSettings) {
+            SettingsSheet()
+                .environmentObject(model)
+                .environmentObject(model.routes)
+                .environmentObject(model.prefs)
+                .environmentObject(model.startPage)
+        }
         .sheet(isPresented: $model.showGoogleAccount) { GoogleAccountSheet().environmentObject(model) }
         .sheet(item: shareItem) { item in
             ActivityView(items: [item.url])
@@ -190,10 +198,12 @@ struct BrowserChrome: View {
                     } else {
                         BrowserWebView(
                             tabID: tab.id,
-                            socksPort: model.proxyPort,
+                            proxySpec: model.activeProxySpec,
                             proxyExpected: model.proxyExpected,
                             desktopMode: tab.desktopMode,
                             isIncognito: tab.isIncognito,
+                            wantsWebDark: model.prefs.wantsWebDark(preferredScheme: model.preferredColorScheme),
+                            forceWebDark: model.prefs.forceWebDark,
                             command: model.pendingCommand?.tabID == tab.id ? model.pendingCommand?.command : nil,
                             commandNonce: model.commandNonce,
                             onEvent: { event in handle(event, tabID: tab.id) }
@@ -259,8 +269,8 @@ struct BrowserChrome: View {
             barButton("chevron.forward", enabled: model.activeTab.canGoForward && !model.activeTab.isStartPage) {
                 model.issue(.goForward)
             }
-            barButton("square.and.arrow.up", enabled: !model.activeTab.isStartPage) {
-                model.shareURL = model.activeTab.url
+            barButton("plus") {
+                model.newTab()
             }
             Button {
                 model.showTabs = true
@@ -279,6 +289,12 @@ struct BrowserChrome: View {
                 if model.canReopenClosedTab {
                     Button { model.reopenClosedTab() } label: { Label("重新打开关闭的标签页", systemImage: "arrow.uturn.backward") }
                 }
+                Button {
+                    model.shareURL = model.activeTab.url
+                } label: {
+                    Label("分享链接", systemImage: "square.and.arrow.up")
+                }
+                .disabled(model.activeTab.isStartPage)
                 Button { model.showHistory = true } label: { Label("历史记录", systemImage: "clock") }
                 Button { model.showDownloads = true } label: { Label("下载内容", systemImage: "arrow.down.circle") }
                 Button { model.showBookmarks = true } label: { Label("书签", systemImage: "bookmark") }
@@ -494,80 +510,179 @@ struct TabCountBadge: View {
 
 struct StartPageView: View {
     @EnvironmentObject private var model: BrowserModel
+    @EnvironmentObject private var startPage: StartPageStore
+    @EnvironmentObject private var prefs: PreferencesStore
     var isIncognito: Bool
     var onSearch: (String) -> Void
     var onOpen: (URL) -> Void
     @State private var query = ""
+    @State private var showEnginePicker = false
     @FocusState private var searchFocused: Bool
 
     private let columns = [GridItem(.adaptive(minimum: 72), spacing: 18)]
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 28) {
-                HStack {
-                    Spacer()
-                    Button {
-                        model.showGoogleAccount = true
-                    } label: {
-                        GoogleAvatarView(account: model.googleAccount)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-
-                Text(isIncognito ? "无痕浏览" : "澜浏览器")
-                    .font(.system(size: 28, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.primary)
-
-                if isIncognito {
-                    Text("无痕标签不会保存浏览历史；关闭后网站数据会丢弃。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 32)
-                }
-
-                HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField("搜索或输入网址", text: $query)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.webSearch)
-                        .submitLabel(.go)
-                        .focused($searchFocused)
-                        .onSubmit {
-                            onSearch(query)
-                            query = ""
+        ZStack {
+            backgroundLayer
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 22) {
+                    HStack {
+                        Spacer()
+                        Button {
+                            model.showGoogleAccount = true
+                        } label: {
+                            GoogleAvatarView(account: model.googleAccount)
                         }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .background(Color(.secondarySystemBackground), in: Capsule())
-                .padding(.horizontal, 28)
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
 
-                if !isIncognito {
-                    shortcutsSection
+                    Spacer(minLength: isIncognito ? 36 : 48)
+
+                    if startPage.showClock && !isIncognito {
+                        StartPageClock(lightText: !startPage.backgroundKind.isLightBase || startPage.backgroundKind == .customImage)
+                    }
+
+                    if startPage.showTitle || isIncognito {
+                        Text(isIncognito ? "无痕浏览" : "澜浏览器")
+                            .font(.system(size: 26, weight: .semibold, design: .rounded))
+                            .foregroundStyle(primaryText)
+                    }
+
+                    if isIncognito {
+                        Text("无痕标签不会保存浏览历史；关闭后网站数据会丢弃。")
+                            .font(.footnote)
+                            .foregroundStyle(secondaryText)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 32)
+                    }
+
+                    searchBox
+                        .padding(.horizontal, 24)
+                        .padding(.top, 4)
+
+                    if !isIncognito && startPage.showShortcuts {
+                        shortcutsSection
+                            .padding(.top, 8)
+                    }
+
+                    Spacer(minLength: 80)
                 }
-                Spacer(minLength: 40)
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: .infinity)
         }
-        .background(Color(.systemBackground))
+    }
+
+    private var primaryText: Color {
+        startPage.backgroundKind.isLightBase && startPage.backgroundKind != .customImage
+            ? Color.primary
+            : Color.white.opacity(0.95)
+    }
+
+    private var secondaryText: Color {
+        startPage.backgroundKind.isLightBase && startPage.backgroundKind != .customImage
+            ? Color.secondary
+            : Color.white.opacity(0.7)
+    }
+
+    @ViewBuilder
+    private var backgroundLayer: some View {
+        switch startPage.backgroundKind {
+        case .solidDark:
+            Color(red: 0.07, green: 0.08, blue: 0.10).ignoresSafeArea()
+        case .solidLight:
+            Color(red: 0.95, green: 0.96, blue: 0.98).ignoresSafeArea()
+        case .gradientMidnight:
+            LinearGradient(
+                colors: [Color(red: 0.05, green: 0.07, blue: 0.14), Color(red: 0.12, green: 0.14, blue: 0.28)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ).ignoresSafeArea()
+        case .gradientOcean:
+            LinearGradient(
+                colors: [Color(red: 0.02, green: 0.18, blue: 0.28), Color(red: 0.08, green: 0.35, blue: 0.42)],
+                startPoint: .top,
+                endPoint: .bottom
+            ).ignoresSafeArea()
+        case .gradientDusk:
+            LinearGradient(
+                colors: [Color(red: 0.22, green: 0.10, blue: 0.24), Color(red: 0.45, green: 0.18, blue: 0.22)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ).ignoresSafeArea()
+        case .gradientForest:
+            LinearGradient(
+                colors: [Color(red: 0.05, green: 0.16, blue: 0.12), Color(red: 0.10, green: 0.28, blue: 0.18)],
+                startPoint: .top,
+                endPoint: .bottom
+            ).ignoresSafeArea()
+        case .customImage:
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let image = startPage.customImage {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .ignoresSafeArea()
+                    Color.black.opacity(0.35).ignoresSafeArea()
+                } else {
+                    Color(red: 0.07, green: 0.08, blue: 0.10).ignoresSafeArea()
+                }
+            }
+        }
+    }
+
+    private var searchBox: some View {
+        HStack(spacing: 10) {
+            Button {
+                showEnginePicker = true
+            } label: {
+                HStack(spacing: 4) {
+                    Text(prefs.searchEngine.title)
+                        .font(.subheadline.weight(.semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                }
+                .foregroundStyle(primaryText.opacity(0.9))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color.primary.opacity(0.08), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .confirmationDialog("搜索引擎", isPresented: $showEnginePicker, titleVisibility: .visible) {
+                ForEach(SearchEngine.allCases) { engine in
+                    Button(engine.title) {
+                        prefs.searchEngine = engine
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            }
+
+            TextField("搜索或输入网址", text: $query)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.webSearch)
+                .submitLabel(.go)
+                .focused($searchFocused)
+                .foregroundStyle(primaryText)
+                .onSubmit {
+                    onSearch(query)
+                    query = ""
+                }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 0.5))
     }
 
     private var shortcutsSection: some View {
-        let bookmarks = Array(model.bookmarks.items.prefix(8))
-        let recent = model.history.recentShortcuts(limit: max(0, 8 - bookmarks.count))
-        let items: [(title: String, url: String)] =
-            bookmarks.map { ($0.title, $0.url) } + recent.map { ($0.title, $0.url) }
-
+        let items = startPage.shortcuts
         return Group {
             if !items.isEmpty {
                 LazyVGrid(columns: columns, spacing: 18) {
-                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    ForEach(items) { item in
                         Button {
                             if let url = URL(string: item.url) {
                                 onOpen(url)
@@ -576,15 +691,15 @@ struct StartPageView: View {
                             VStack(spacing: 8) {
                                 ZStack {
                                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .fill(Color(.secondarySystemBackground))
+                                        .fill(.ultraThinMaterial)
                                         .frame(width: 56, height: 56)
                                     Text(shortcutLetter(item.title, url: item.url))
                                         .font(.system(size: 20, weight: .semibold, design: .rounded))
-                                        .foregroundStyle(.primary)
+                                        .foregroundStyle(primaryText)
                                 }
-                                Text(shortcutTitle(item.title, url: item.url))
+                                Text(item.title)
                                     .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(secondaryText)
                                     .lineLimit(1)
                                     .frame(width: 72)
                             }
@@ -602,12 +717,38 @@ struct StartPageView: View {
         let cleaned = host.replacingOccurrences(of: "www.", with: "")
         return String(cleaned.prefix(1)).uppercased()
     }
+}
 
-    private func shortcutTitle(_ title: String, url: String) -> String {
-        if let host = URL(string: url)?.host {
-            return host.replacingOccurrences(of: "www.", with: "")
+private struct StartPageClock: View {
+    var lightText: Bool
+    @State private var now = Date()
+
+    private let timer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Text(timeText)
+                .font(.system(size: 44, weight: .light, design: .rounded))
+                .monospacedDigit()
+            Text(dateText)
+                .font(.subheadline.weight(.medium))
         }
-        return title
+        .foregroundStyle(lightText ? Color.white.opacity(0.95) : Color.primary)
+        .onReceive(timer) { now = $0 }
+    }
+
+    private var timeText: String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "HH:mm"
+        return f.string(from: now)
+    }
+
+    private var dateText: String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 EEEE"
+        return f.string(from: now)
     }
 }
 
