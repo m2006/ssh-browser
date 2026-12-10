@@ -43,7 +43,7 @@
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>用于把相册里的图片设为新标签页背景，图片只保存在本机。</string>
+	<string>用于把相册里的图片设为新标签页背景、搜索引擎 Logo 或快捷方式图标，图片只保存在本机。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoadsInWebContent</key>

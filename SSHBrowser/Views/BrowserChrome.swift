@@ -62,6 +62,7 @@ struct BrowserChrome: View {
                 .environmentObject(model.routes)
                 .environmentObject(model.prefs)
                 .environmentObject(model.startPage)
+                .environmentObject(model.favicons)
         }
         .sheet(isPresented: $model.showGoogleAccount) { GoogleAccountSheet().environmentObject(model) }
         .sheet(item: shareItem) { item in
@@ -72,6 +73,21 @@ struct BrowserChrome: View {
             await model.googleAccount.refreshFromCookies()
             if model.prefs.autoConnectSSH {
                 await model.routes.autoConnectIfNeeded()
+            }
+            model.refreshGoogleAvatarIfNeeded()
+            model.ensureStartPageLogos()
+        }
+        .onChange(of: model.routes.socksPort) { _, _ in
+            model.refreshGoogleAvatarIfNeeded()
+            model.ensureStartPageLogos()
+        }
+        .onChange(of: model.routes.mode) { _, _ in
+            model.refreshGoogleAvatarIfNeeded()
+            model.ensureStartPageLogos()
+        }
+        .onChange(of: model.googleAccount.isSignedIn) { _, signed in
+            if signed {
+                model.refreshGoogleAvatarIfNeeded()
             }
         }
         .onChange(of: model.activeTabID) { _, _ in
@@ -195,6 +211,9 @@ struct BrowserChrome: View {
                             }
                         )
                         .environmentObject(model)
+                        .environmentObject(model.favicons)
+                        .environmentObject(model.prefs)
+                        .environmentObject(model.startPage)
                     } else {
                         BrowserWebView(
                             tabID: tab.id,
@@ -466,10 +485,11 @@ struct BrowserChrome: View {
             model.updateTab(id: tabID) { $0.snapshotJPEG = data }
         case .openURL(let url, let newTab):
             model.openURL(url, inNewTab: newTab)
-        case .googleIdentity(let hint):
+        case .googleIdentity(let email, let avatarDataURL):
             Task {
                 await model.googleAccount.refreshFromCookies()
-                model.googleAccount.adoptIdentityHint(hint)
+                model.googleAccount.adoptIdentityHint(email)
+                model.googleAccount.adoptAvatarDataURL(avatarDataURL)
             }
         }
     }
@@ -512,11 +532,11 @@ struct StartPageView: View {
     @EnvironmentObject private var model: BrowserModel
     @EnvironmentObject private var startPage: StartPageStore
     @EnvironmentObject private var prefs: PreferencesStore
+    @EnvironmentObject private var favicons: FaviconStore
     var isIncognito: Bool
     var onSearch: (String) -> Void
     var onOpen: (URL) -> Void
     @State private var query = ""
-    @State private var showEnginePicker = false
     @FocusState private var searchFocused: Bool
 
     private let columns = [GridItem(.adaptive(minimum: 72), spacing: 18)]
@@ -635,28 +655,28 @@ struct StartPageView: View {
 
     private var searchBox: some View {
         HStack(spacing: 10) {
-            Button {
-                showEnginePicker = true
-            } label: {
-                HStack(spacing: 4) {
-                    Text(prefs.searchEngine.title)
-                        .font(.subheadline.weight(.semibold))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .bold))
-                }
-                .foregroundStyle(primaryText.opacity(0.9))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(Color.primary.opacity(0.08), in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .confirmationDialog("搜索引擎", isPresented: $showEnginePicker, titleVisibility: .visible) {
-                ForEach(SearchEngine.allCases) { engine in
-                    Button(engine.title) {
-                        prefs.searchEngine = engine
+            Menu {
+                ForEach(prefs.searchEngines) { engine in
+                    Button {
+                        prefs.selectEngine(engine.id)
+                    } label: {
+                        Label {
+                            Text(engine.title)
+                        } icon: {
+                            SearchEngineLogoLabel(engine: engine, favicons: favicons)
+                        }
                     }
                 }
-                Button("取消", role: .cancel) {}
+            } label: {
+                HStack(spacing: 4) {
+                    SearchEngineLogoView(engine: prefs.searchEngine, favicons: favicons, size: 22)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(primaryText.opacity(0.85))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.08), in: Capsule())
             }
 
             TextField("搜索或输入网址", text: $query)
@@ -675,10 +695,15 @@ struct StartPageView: View {
         .padding(.vertical, 12)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 0.5))
+        .onAppear { model.ensureStartPageLogos() }
+        .onChange(of: prefs.selectedSearchEngineID) { _, _ in
+            model.ensureStartPageLogos()
+        }
     }
 
     private var shortcutsSection: some View {
         let items = startPage.shortcuts
+        let _ = favicons.revision
         return Group {
             if !items.isEmpty {
                 LazyVGrid(columns: columns, spacing: 18) {
@@ -693,9 +718,12 @@ struct StartPageView: View {
                                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                                         .fill(.ultraThinMaterial)
                                         .frame(width: 56, height: 56)
-                                    Text(shortcutLetter(item.title, url: item.url))
-                                        .font(.system(size: 20, weight: .semibold, design: .rounded))
-                                        .foregroundStyle(primaryText)
+                                    SiteLogoView(
+                                        image: favicons.image(forURLString: item.url),
+                                        letter: favicons.letter(forURLString: item.url, title: item.title),
+                                        size: 36,
+                                        cornerRadius: 10
+                                    )
                                 }
                                 Text(item.title)
                                     .font(.caption2)
@@ -711,11 +739,30 @@ struct StartPageView: View {
             }
         }
     }
+}
 
-    private func shortcutLetter(_ title: String, url: String) -> String {
-        let host = URL(string: url)?.host ?? title
-        let cleaned = host.replacingOccurrences(of: "www.", with: "")
-        return String(cleaned.prefix(1)).uppercased()
+struct SearchEngineLogoView: View {
+    let engine: SearchEngineItem
+    @ObservedObject var favicons: FaviconStore
+    var size: CGFloat = 22
+
+    var body: some View {
+        let _ = favicons.revision
+        SiteLogoView(
+            image: engine.customLogoImage() ?? (engine.logoHost.flatMap { favicons.image(forHost: $0) }),
+            letter: String(engine.title.prefix(1)).uppercased(),
+            size: size,
+            cornerRadius: size * 0.28
+        )
+    }
+}
+
+private struct SearchEngineLogoLabel: View {
+    let engine: SearchEngineItem
+    @ObservedObject var favicons: FaviconStore
+
+    var body: some View {
+        SearchEngineLogoView(engine: engine, favicons: favicons, size: 18)
     }
 }
 
@@ -761,7 +808,13 @@ struct GoogleAvatarView: View {
             Circle()
                 .fill(account.isSignedIn ? Color.accentColor.opacity(0.9) : Color(.tertiarySystemFill))
                 .frame(width: size, height: size)
-            if account.isSignedIn {
+            if account.isSignedIn, let image = account.avatarImage {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+            } else if account.isSignedIn {
                 Text(account.avatarText)
                     .font(.system(size: size * 0.42, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
@@ -805,6 +858,10 @@ struct GoogleAccountSheet: View {
                         model.openGoogleSignIn()
                     }
                     if model.googleAccount.isSignedIn {
+                        Button("打开 Gmail") {
+                            dismiss()
+                            model.openGmail()
+                        }
                         Button("打开 Google 账号主页") {
                             dismiss()
                             model.openGoogleManage()
@@ -817,7 +874,7 @@ struct GoogleAccountSheet: View {
                         }
                     }
                 } footer: {
-                    Text("会在应用内打开 Google 自己的登录页（accounts.google.com），走当前线路。澜浏览器不会收集谷歌密码，也不会接入 Chrome 同步。")
+                    Text("会在应用内打开 Google 自己的网页（登录页 / Gmail），走当前线路。未签名安装没有系统推送权限，这里不会做邮件推送或后台未读轮询。澜浏览器不会收集谷歌密码，也不会接入 Chrome 同步。")
                 }
             }
             .navigationTitle("谷歌账号")
@@ -827,7 +884,10 @@ struct GoogleAccountSheet: View {
                     Button("完成") { dismiss() }
                 }
             }
-            .task { await model.googleAccount.refreshFromCookies() }
+            .task {
+                await model.googleAccount.refreshFromCookies()
+                model.refreshGoogleAvatarIfNeeded()
+            }
         }
         .preferredColorScheme(model.preferredColorScheme)
     }

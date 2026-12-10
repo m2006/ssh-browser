@@ -149,7 +149,7 @@ struct BrowserWebView: UIViewRepresentable {
         case translated(Bool)
         case snapshot(Data)
         case openURL(URL, newTab: Bool)
-        case googleIdentity(String?)
+        case googleIdentity(email: String?, avatarDataURL: String?)
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
@@ -344,31 +344,8 @@ struct BrowserWebView: UIViewRepresentable {
 
         private func probeGoogleIdentity(_ webView: WKWebView) async {
             guard let host = webView.url?.host?.lowercased(), host.contains("google.") || host.contains("youtube.") else { return }
-            let js = """
-            (function(){
-              try {
-                const text = (document.body && (document.body.innerText || '')) || '';
-                const mail = text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/i);
-                if (mail && mail[0] && mail[0].length < 80) return mail[0];
-                const aria = document.querySelector('[aria-label*="@"]');
-                if (aria) {
-                  const label = aria.getAttribute('aria-label') || '';
-                  const m = label.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/i);
-                  if (m) return m[0];
-                }
-                const img = document.querySelector('img[alt*="@"]');
-                if (img) {
-                  const alt = img.getAttribute('alt') || '';
-                  const m = alt.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/i);
-                  if (m) return m[0];
-                }
-              } catch (e) {}
-              return null;
-            })();
-            """
-            let raw = try? await webView.evaluateJavaScript(js)
-            let hint = raw as? String
-            emit(.googleIdentity(hint))
+            let result = await GoogleIdentityProbe.run(in: webView)
+            emit(.googleIdentity(email: result.email, avatarDataURL: result.avatarDataURL))
         }
 
         private func captureSnapshot(_ webView: WKWebView) {

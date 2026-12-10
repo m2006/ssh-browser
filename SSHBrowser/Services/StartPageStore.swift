@@ -105,7 +105,7 @@ final class StartPageStore: ObservableObject {
     func addShortcut(title: String, url: String) {
         let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedURL.isEmpty else { return }
-        let resolved = AddressBar.resolve(trimmedURL, engine: .bing).absoluteString
+        let resolved = AddressBar.normalizeSiteURL(trimmedURL).absoluteString
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalTitle = name.isEmpty ? (URL(string: resolved)?.host ?? resolved) : name
         shortcuts.append(StartShortcut(title: finalTitle, url: resolved))
@@ -119,7 +119,7 @@ final class StartPageStore: ObservableObject {
         guard let index = shortcuts.firstIndex(where: { $0.id == id }) else { return }
         let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedURL.isEmpty else { return }
-        let resolved = AddressBar.resolve(trimmedURL, engine: .bing).absoluteString
+        let resolved = AddressBar.normalizeSiteURL(trimmedURL).absoluteString
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         shortcuts[index].title = name.isEmpty ? (URL(string: resolved)?.host ?? resolved) : name
         shortcuts[index].url = resolved

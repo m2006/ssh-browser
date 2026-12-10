@@ -1,6 +1,6 @@
 import Foundation
 import SwiftUI
-import WebKit
+import UIKit
 
 struct BookmarkItem: Identifiable, Codable, Equatable, Hashable {
     var id: UUID = UUID()
@@ -25,39 +25,128 @@ struct DownloadItem: Identifiable, Codable, Equatable, Hashable {
     var byteCount: Int64
 }
 
-enum SearchEngine: String, Codable, CaseIterable, Identifiable {
-    case bing
-    case baidu
-    case google
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .bing: return "必应"
-        case .baidu: return "百度"
-        case .google: return "Google"
-        }
-    }
+struct SearchEngineItem: Identifiable, Codable, Equatable, Hashable {
+    var id: String
+    var title: String
+    /// Search URL template. Use %s or {searchTerms} for the query.
+    var template: String
+    var isBuiltIn: Bool
+    /// Optional user-picked logo file name under Documents/SearchEngineLogos/
+    var customLogoFileName: String?
 
     var detail: String {
-        switch self {
-        case .bing: return "地址栏关键词用必应搜索，走当前线路。"
-        case .baidu: return "地址栏关键词用百度搜索，走当前线路。"
-        case .google: return "地址栏关键词用 Google 搜索；走「我的 SSH」时更稳。"
+        if isBuiltIn {
+            switch id {
+            case "builtin.bing": return "地址栏关键词用必应搜索，走当前线路。"
+            case "builtin.baidu": return "地址栏关键词用百度搜索，走当前线路。"
+            case "builtin.google": return "地址栏关键词用 Google 搜索；走「我的 SSH」时更稳。"
+            default: return "内置搜索引擎，走当前线路。"
+            }
         }
+        return "自定义搜索引擎。模板需包含 %s 或 {searchTerms}。"
+    }
+
+    var logoHost: String? {
+        guard let url = URL(string: template.replacingOccurrences(of: "%s", with: "q")
+            .replacingOccurrences(of: "{searchTerms}", with: "q")),
+              let host = url.host else { return nil }
+        return FaviconStore.normalizeHost(host)
     }
 
     func searchURL(for query: String) -> URL {
         let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-        switch self {
-        case .bing:
-            return URL(string: "https://www.bing.com/search?q=\(q)")!
-        case .baidu:
-            return URL(string: "https://www.baidu.com/s?wd=\(q)")!
-        case .google:
-            return URL(string: "https://www.google.com/search?q=\(q)")!
+        var filled = template
+        if filled.contains("{searchTerms}") {
+            filled = filled.replacingOccurrences(of: "{searchTerms}", with: q)
+        } else {
+            filled = filled.replacingOccurrences(of: "%s", with: q)
         }
+        if let url = URL(string: filled), url.scheme == "http" || url.scheme == "https" {
+            return url
+        }
+        return URL(string: "https://www.bing.com/search?q=\(q)")!
+    }
+
+    static let builtins: [SearchEngineItem] = [
+        SearchEngineItem(
+            id: "builtin.bing",
+            title: "必应",
+            template: "https://www.bing.com/search?q=%s",
+            isBuiltIn: true,
+            customLogoFileName: nil
+        ),
+        SearchEngineItem(
+            id: "builtin.baidu",
+            title: "百度",
+            template: "https://www.baidu.com/s?wd=%s",
+            isBuiltIn: true,
+            customLogoFileName: nil
+        ),
+        SearchEngineItem(
+            id: "builtin.google",
+            title: "Google",
+            template: "https://www.google.com/search?q=%s",
+            isBuiltIn: true,
+            customLogoFileName: nil
+        )
+    ]
+
+    static func validate(title: String, template: String) -> String? {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tmpl = template.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { return "请填写名称" }
+        if tmpl.isEmpty { return "请填写搜索网址模板" }
+        guard let url = URL(string: tmpl.replacingOccurrences(of: "%s", with: "test")
+            .replacingOccurrences(of: "{searchTerms}", with: "test")),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.host != nil else {
+            return "模板必须是 http/https 网址"
+        }
+        if !(tmpl.contains("%s") || tmpl.contains("{searchTerms}")) {
+            return "模板里要用 %s 或 {searchTerms} 表示关键词"
+        }
+        return nil
+    }
+
+    static var logosDirectory: URL {
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("SearchEngineLogos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func customLogoURL() -> URL? {
+        guard let name = customLogoFileName, !name.isEmpty else { return nil }
+        return Self.logosDirectory.appendingPathComponent(name)
+    }
+
+    func customLogoImage() -> UIImage? {
+        guard let url = customLogoURL(),
+              FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return UIImage(contentsOfFile: url.path)
+    }
+
+    @discardableResult
+    mutating func saveCustomLogo(_ image: UIImage) -> Bool {
+        let resized = FaviconStore.resize(image, maxSide: 128)
+        guard let data = resized.pngData() else { return false }
+        let fileName = "\(id).png"
+        let url = Self.logosDirectory.appendingPathComponent(fileName)
+        do {
+            try data.write(to: url, options: .atomic)
+            customLogoFileName = fileName
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    mutating func clearCustomLogo() {
+        if let url = customLogoURL() {
+            try? FileManager.default.removeItem(at: url)
+        }
+        customLogoFileName = nil
     }
 }
 
@@ -101,8 +190,11 @@ enum AppearanceMode: String, Codable, CaseIterable, Identifiable {
 
 @MainActor
 final class PreferencesStore: ObservableObject {
-    @Published var searchEngine: SearchEngine {
-        didSet { defaults.set(searchEngine.rawValue, forKey: Keys.searchEngine) }
+    @Published var searchEngines: [SearchEngineItem] {
+        didSet { saveEngines() }
+    }
+    @Published var selectedSearchEngineID: String {
+        didSet { defaults.set(selectedSearchEngineID, forKey: Keys.selectedEngine) }
     }
     @Published var newTabMode: NewTabMode {
         didSet { defaults.set(newTabMode.rawValue, forKey: Keys.newTabMode) }
@@ -126,7 +218,9 @@ final class PreferencesStore: ObservableObject {
     private let defaults = UserDefaults.standard
 
     private enum Keys {
-        static let searchEngine = "lan.browser.prefs.searchEngine"
+        static let engines = "lan.browser.prefs.searchEngines.v2"
+        static let selectedEngine = "lan.browser.prefs.selectedSearchEngine"
+        static let searchEngineLegacy = "lan.browser.prefs.searchEngine"
         static let newTabMode = "lan.browser.prefs.newTabMode"
         static let homepage = "lan.browser.prefs.homepage"
         static let appearance = "lan.browser.prefs.appearance"
@@ -135,8 +229,37 @@ final class PreferencesStore: ObservableObject {
         static let autoConnect = "lan.browser.prefs.autoConnect"
     }
 
+    var searchEngine: SearchEngineItem {
+        searchEngines.first(where: { $0.id == selectedSearchEngineID })
+            ?? searchEngines.first
+            ?? SearchEngineItem.builtins[0]
+    }
+
     init() {
-        searchEngine = SearchEngine(rawValue: defaults.string(forKey: Keys.searchEngine) ?? "") ?? .bing
+        if let data = defaults.data(forKey: Keys.engines),
+           let decoded = try? JSONDecoder().decode([SearchEngineItem].self, from: data),
+           !decoded.isEmpty {
+            searchEngines = Self.mergeBuiltins(decoded)
+        } else {
+            searchEngines = SearchEngineItem.builtins
+        }
+
+        if let selected = defaults.string(forKey: Keys.selectedEngine),
+           searchEngines.contains(where: { $0.id == selected }) {
+            selectedSearchEngineID = selected
+        } else if let legacy = defaults.string(forKey: Keys.searchEngineLegacy) {
+            let mapped: String
+            switch legacy {
+            case "google": mapped = "builtin.google"
+            case "baidu": mapped = "builtin.baidu"
+            default: mapped = "builtin.bing"
+            }
+            selectedSearchEngineID = mapped
+            defaults.set(mapped, forKey: Keys.selectedEngine)
+        } else {
+            selectedSearchEngineID = "builtin.bing"
+        }
+
         newTabMode = NewTabMode(rawValue: defaults.string(forKey: Keys.newTabMode) ?? "") ?? .startPage
         homepage = defaults.string(forKey: Keys.homepage) ?? "https://www.bing.com"
         appearance = AppearanceMode(rawValue: defaults.string(forKey: Keys.appearance) ?? "") ?? .system
@@ -153,6 +276,59 @@ final class PreferencesStore: ObservableObject {
         }
     }
 
+    func selectEngine(_ id: String) {
+        guard searchEngines.contains(where: { $0.id == id }) else { return }
+        selectedSearchEngineID = id
+    }
+
+    func addEngine(title: String, template: String) -> String? {
+        if let err = SearchEngineItem.validate(title: title, template: template) { return err }
+        let item = SearchEngineItem(
+            id: "custom.\(UUID().uuidString)",
+            title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+            template: template.trimmingCharacters(in: .whitespacesAndNewlines),
+            isBuiltIn: false,
+            customLogoFileName: nil
+        )
+        searchEngines.append(item)
+        selectedSearchEngineID = item.id
+        return nil
+    }
+
+    func updateEngine(id: String, title: String, template: String) -> String? {
+        guard let index = searchEngines.firstIndex(where: { $0.id == id }) else { return "找不到该搜索引擎" }
+        if searchEngines[index].isBuiltIn {
+            return "内置搜索引擎不能改名称和模板"
+        }
+        if let err = SearchEngineItem.validate(title: title, template: template) { return err }
+        searchEngines[index].title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchEngines[index].template = template.trimmingCharacters(in: .whitespacesAndNewlines)
+        return nil
+    }
+
+    func removeEngine(id: String) {
+        guard let index = searchEngines.firstIndex(where: { $0.id == id }) else { return }
+        guard !searchEngines[index].isBuiltIn else { return }
+        searchEngines[index].clearCustomLogo()
+        searchEngines.remove(at: index)
+        if selectedSearchEngineID == id {
+            selectedSearchEngineID = searchEngines.first?.id ?? "builtin.bing"
+        }
+    }
+
+    func setEngineLogo(id: String, image: UIImage) -> Bool {
+        guard let index = searchEngines.firstIndex(where: { $0.id == id }) else { return false }
+        var engine = searchEngines[index]
+        guard engine.saveCustomLogo(image) else { return false }
+        searchEngines[index] = engine
+        return true
+    }
+
+    func clearEngineLogo(id: String) {
+        guard let index = searchEngines.firstIndex(where: { $0.id == id }) else { return }
+        searchEngines[index].clearCustomLogo()
+    }
+
     var homepageURL: URL {
         AddressBar.resolve(homepage, engine: searchEngine)
     }
@@ -166,9 +342,38 @@ final class PreferencesStore: ObservableObject {
             return true
         case .matchAppearance:
             if let preferredScheme { return preferredScheme == .dark }
-            // Follow system when appearance is .system
             return UITraitCollection.current.userInterfaceStyle == .dark
         }
+    }
+
+    private func saveEngines() {
+        if let data = try? JSONEncoder().encode(searchEngines) {
+            defaults.set(data, forKey: Keys.engines)
+        }
+    }
+
+    private static func mergeBuiltins(_ stored: [SearchEngineItem]) -> [SearchEngineItem] {
+        var byID = Dictionary(uniqueKeysWithValues: stored.map { ($0.id, $0) })
+        for builtin in SearchEngineItem.builtins {
+            if var existing = byID[builtin.id] {
+                existing.title = builtin.title
+                existing.template = builtin.template
+                existing.isBuiltIn = true
+                byID[builtin.id] = existing
+            } else {
+                byID[builtin.id] = builtin
+            }
+        }
+        var result: [SearchEngineItem] = []
+        for builtin in SearchEngineItem.builtins {
+            if let item = byID.removeValue(forKey: builtin.id) {
+                result.append(item)
+            }
+        }
+        for item in stored where !item.isBuiltIn && !result.contains(where: { $0.id == item.id }) {
+            result.append(item)
+        }
+        return result
     }
 }
 
@@ -325,7 +530,22 @@ final class DownloadStore: ObservableObject {
 }
 
 enum AddressBar {
-    static func resolve(_ raw: String, engine: SearchEngine) -> URL {
+    static func normalizeSiteURL(_ raw: String) -> URL {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+           (scheme == "http" || scheme == "https"), url.host != nil {
+            return url
+        }
+        if text.lowercased().hasPrefix("http://") || text.lowercased().hasPrefix("https://") {
+            return URL(string: text) ?? URL(string: "https://www.bing.com")!
+        }
+        if let url = URL(string: "https://\(text)"), url.host != nil {
+            return url
+        }
+        return URL(string: "https://www.bing.com")!
+    }
+
+    static func resolve(_ raw: String, engine: SearchEngineItem) -> URL {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty {
             return engine.searchURL(for: "")

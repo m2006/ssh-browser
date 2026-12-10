@@ -147,6 +147,8 @@ final class BrowserModel: ObservableObject {
     let downloads: DownloadStore
     let progress: ProgressStore
     let googleAccount: GoogleAccountStore
+    let favicons: FaviconStore
+    private let avatarProbe = GoogleAvatarProbe()
 
     private var bannerTask: Task<Void, Never>?
 
@@ -160,6 +162,7 @@ final class BrowserModel: ObservableObject {
         self.downloads = DownloadStore()
         self.progress = ProgressStore()
         self.googleAccount = GoogleAccountStore()
+        self.favicons = FaviconStore()
         let first = BrowserTab.startPage()
         tabs = [first]
         activeTabID = first.id
@@ -333,6 +336,42 @@ final class BrowserModel: ObservableObject {
         showSettings = false
         openURL(GoogleAccountStore.manageURL, inNewTab: true, incognito: false)
     }
+
+    func openGmail() {
+        showGoogleAccount = false
+        showSettings = false
+        // Opens Gmail in-app over the current route. No push / no background polling.
+        if activeTab.isIncognito {
+            openURL(GoogleAccountStore.gmailURL, inNewTab: true, incognito: false)
+        } else {
+            openURL(GoogleAccountStore.gmailURL, inNewTab: true, incognito: false)
+        }
+        flash("正在打开 Gmail（走当前线路）", good: true)
+    }
+
+    func refreshGoogleAvatarIfNeeded() {
+        Task {
+            await avatarProbe.refreshIfNeeded(
+                account: googleAccount,
+                proxySpec: activeProxySpec,
+                proxyExpected: proxyExpected
+            )
+        }
+    }
+
+    func ensureStartPageLogos() {
+        Task {
+            let spec = activeProxySpec
+            let expected = proxyExpected
+            for engine in prefs.searchEngines {
+                await favicons.ensureSearchEngineLogo(engine, proxySpec: spec, proxyExpected: expected)
+            }
+            for item in startPage.shortcuts {
+                await favicons.ensureFavicon(forURLString: item.url, proxySpec: spec, proxyExpected: expected)
+            }
+        }
+    }
+
 
     func toggleBookmark() {
         let tab = activeTab

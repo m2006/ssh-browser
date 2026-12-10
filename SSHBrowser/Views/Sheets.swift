@@ -328,7 +328,7 @@ struct SettingsSheet: View {
     @State private var clearCache = true
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.0"
     }
 
     var body: some View {
@@ -386,15 +386,24 @@ struct SettingsSheet: View {
                     Text("应用内代理，不是系统 VPN。选了代理但还没就绪时，不会偷偷直连目标网站。")
                 }
 
-                Section("搜索引擎") {
-                    Picker("搜索引擎", selection: Binding(get: { prefs.searchEngine }, set: { prefs.searchEngine = $0 })) {
-                        ForEach(SearchEngine.allCases) { engine in
-                            Text(engine.title).tag(engine)
+                Section {
+                    NavigationLink {
+                        SearchEngineSettingsView()
+                            .environmentObject(model)
+                            .environmentObject(prefs)
+                            .environmentObject(model.favicons)
+                    } label: {
+                        HStack {
+                            Text("搜索引擎")
+                            Spacer()
+                            Text(prefs.searchEngine.title)
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    Text(prefs.searchEngine.detail)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("搜索引擎")
+                } footer: {
+                    Text("可添加自定义搜索引擎。Logo 优先用该站点自己的图标；也可以从相册替换。图标只保存在本机。")
                 }
 
                 Section {
@@ -776,5 +785,177 @@ struct StartPageSettingsView: View {
             }
             .presentationDetents([.medium])
         }
+    }
+}
+
+struct SearchEngineSettingsView: View {
+    @EnvironmentObject private var model: BrowserModel
+    @EnvironmentObject private var prefs: PreferencesStore
+    @EnvironmentObject private var favicons: FaviconStore
+    @State private var showAdd = false
+    @State private var editing: SearchEngineItem?
+    @State private var draftTitle = ""
+    @State private var draftTemplate = ""
+    @State private var formError: String?
+    @State private var logoTargetID: String?
+    @State private var photoItem: PhotosPickerItem?
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(prefs.searchEngines) { engine in
+                    HStack(spacing: 12) {
+                        Button {
+                            prefs.selectEngine(engine.id)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: prefs.selectedSearchEngineID == engine.id ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(prefs.selectedSearchEngineID == engine.id ? Color.accentColor : Color.secondary)
+                                SearchEngineLogoView(engine: engine, favicons: favicons, size: 28)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(engine.title).foregroundStyle(.primary)
+                                    Text(engine.template)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        Spacer(minLength: 0)
+                        Menu {
+                            Button("更换 Logo") { logoTargetID = engine.id }
+                            if engine.customLogoFileName != nil {
+                                Button("恢复自动 Logo", role: .destructive) {
+                                    prefs.clearEngineLogo(id: engine.id)
+                                    model.ensureStartPageLogos()
+                                }
+                            }
+                            if !engine.isBuiltIn {
+                                Button("编辑") {
+                                    editing = engine
+                                    draftTitle = engine.title
+                                    draftTemplate = engine.template
+                                    formError = nil
+                                }
+                                Button("删除", role: .destructive) {
+                                    prefs.removeEngine(id: engine.id)
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Button {
+                    draftTitle = ""
+                    draftTemplate = "https://example.com/search?q=%s"
+                    formError = nil
+                    showAdd = true
+                } label: {
+                    Label("添加搜索引擎", systemImage: "plus")
+                }
+            } footer: {
+                Text("模板示例：https://www.example.com/search?q=%s 或使用 {searchTerms}。添加后会尝试抓取该站点自己的 favicon（走当前线路）。")
+            }
+        }
+        .navigationTitle("搜索引擎")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { model.ensureStartPageLogos() }
+        .sheet(isPresented: $showAdd) { engineEditor(isNew: true) }
+        .sheet(item: $editing) { _ in engineEditor(isNew: false) }
+        .sheet(isPresented: Binding(
+            get: { logoTargetID != nil },
+            set: { if !$0 { logoTargetID = nil; photoItem = nil } }
+        )) {
+            NavigationStack {
+                Form {
+                    PhotosPicker(selection: $photoItem, matching: .images, photoLibrary: .shared()) {
+                        Label("从相册选择 Logo", systemImage: "photo")
+                    }
+                    Text("Logo 只保存在本机，用于新标签页搜索框和设置列表。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .navigationTitle("更换 Logo")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") {
+                            logoTargetID = nil
+                            photoItem = nil
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+            .onChange(of: photoItem) { _, item in
+                guard let item, let target = logoTargetID else { return }
+                Task {
+                    if let data = try? await item.loadTransferable(type: Data.self),
+                       let image = UIImage(data: data) {
+                        if prefs.setEngineLogo(id: target, image: image) {
+                            model.flash("已更新搜索引擎 Logo", good: true)
+                        } else {
+                            model.flash("保存 Logo 失败", good: false)
+                        }
+                    }
+                    photoItem = nil
+                    logoTargetID = nil
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func engineEditor(isNew: Bool) -> some View {
+        NavigationStack {
+            Form {
+                TextField("名称", text: $draftTitle)
+                TextField("搜索网址模板", text: $draftTemplate)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                if let formError {
+                    Text(formError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+                Text("在网址里用 %s 或 {searchTerms} 表示要搜索的词。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .navigationTitle(isNew ? "添加搜索引擎" : "编辑搜索引擎")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        showAdd = false
+                        editing = nil
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(isNew ? "添加" : "保存") {
+                        if isNew {
+                            if let err = prefs.addEngine(title: draftTitle, template: draftTemplate) {
+                                formError = err
+                            } else {
+                                showAdd = false
+                                model.ensureStartPageLogos()
+                            }
+                        } else if let editing {
+                            if let err = prefs.updateEngine(id: editing.id, title: draftTitle, template: draftTemplate) {
+                                formError = err
+                            } else {
+                                self.editing = nil
+                                model.ensureStartPageLogos()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }
