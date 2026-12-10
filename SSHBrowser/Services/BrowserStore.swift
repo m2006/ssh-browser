@@ -237,30 +237,32 @@ final class PreferencesStore: ObservableObject {
     }
 
     init() {
+        let loadedEngines: [SearchEngineItem]
         if let data = defaults.data(forKey: Keys.engines),
            let decoded = try? JSONDecoder().decode([SearchEngineItem].self, from: data),
            !decoded.isEmpty {
-            searchEngines = Self.mergeBuiltins(decoded)
+            loadedEngines = Self.mergeBuiltins(decoded)
         } else {
-            searchEngines = SearchEngineItem.builtins
+            loadedEngines = SearchEngineItem.builtins
         }
 
+        let selectedID: String
         if let selected = defaults.string(forKey: Keys.selectedEngine),
-           searchEngines.contains(where: { $0.id == selected }) {
-            selectedSearchEngineID = selected
+           loadedEngines.contains(where: { $0.id == selected }) {
+            selectedID = selected
         } else if let legacy = defaults.string(forKey: Keys.searchEngineLegacy) {
-            let mapped: String
             switch legacy {
-            case "google": mapped = "builtin.google"
-            case "baidu": mapped = "builtin.baidu"
-            default: mapped = "builtin.bing"
+            case "google": selectedID = "builtin.google"
+            case "baidu": selectedID = "builtin.baidu"
+            default: selectedID = "builtin.bing"
             }
-            selectedSearchEngineID = mapped
-            defaults.set(mapped, forKey: Keys.selectedEngine)
+            defaults.set(selectedID, forKey: Keys.selectedEngine)
         } else {
-            selectedSearchEngineID = "builtin.bing"
+            selectedID = "builtin.bing"
         }
 
+        searchEngines = loadedEngines
+        selectedSearchEngineID = selectedID
         newTabMode = NewTabMode(rawValue: defaults.string(forKey: Keys.newTabMode) ?? "") ?? .startPage
         homepage = defaults.string(forKey: Keys.homepage) ?? "https://www.bing.com"
         appearance = AppearanceMode(rawValue: defaults.string(forKey: Keys.appearance) ?? "") ?? .system
