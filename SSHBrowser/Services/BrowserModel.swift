@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 import UIKit
@@ -157,6 +158,8 @@ final class BrowserModel: ObservableObject {
     private var pageContextContinuation: CheckedContinuation<AgentPageContext, Never>?
 
     private var bannerTask: Task<Void, Never>?
+    /// 把拦截器的变化转发给界面，确保开关后网页立即重新安装规则。
+    private var blockerObserver: AnyCancellable?
 
     init() {
         let routes = RouteCenter()
@@ -178,6 +181,9 @@ final class BrowserModel: ObservableObject {
         progress.setActive(first.id)
         // 启动时预编译内置拦截规则，避免第一次导航时还没装上规则。
         Task { await blocker.ensureCompiled() }
+        blockerObserver = blocker.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
     }
 
     var activeTab: BrowserTab {
