@@ -1,0 +1,82 @@
+name: Unsigned IPA
+
+on:
+  push:
+    branches: [main, "cursor/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unsigned-ipa:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prefer Xcode 26.3 for liquid glass
+        run: |
+          set -euo pipefail
+          ls /Applications | grep -i xcode || true
+          if [[ -d /Applications/Xcode_26.3.app ]]; then
+            sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+          elif [[ -d /Applications/Xcode_26.2.app ]]; then
+            sudo xcode-select -s /Applications/Xcode_26.2.app/Contents/Developer
+          elif [[ -d /Applications/Xcode_26.1.app ]]; then
+            sudo xcode-select -s /Applications/Xcode_26.1.app/Contents/Developer
+          elif [[ -d /Applications/Xcode_26.0.app ]]; then
+            sudo xcode-select -s /Applications/Xcode_26.0.app/Contents/Developer
+          elif [[ -d /Applications/Xcode_26.app ]]; then
+            sudo xcode-select -s /Applications/Xcode_26.app/Contents/Developer
+          else
+            echo "Xcode 26.x not found under /Applications" >&2
+            exit 1
+          fi
+          xcode-select -p
+          xcodebuild -version
+          xcodebuild -version | head -n 1 | grep -E 'Xcode 2[6-9]'
+      - name: Package unsigned IPA
+        run: bash scripts/package-unsigned-ipa.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SSHBrowser-unsigned-ipa
+          path: build/SSHBrowser-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+  unsigned-ipa-intel:
+    needs: unsigned-ipa
+    if: always() && needs.unsigned-ipa.result == 'cancelled'
+    runs-on: macos-15-intel
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prefer Xcode 26.3 for liquid glass
+        run: |
+          set -euo pipefail
+          ls /Applications | grep -i xcode || true
+          if [[ -d /Applications/Xcode_26.3.app ]]; then
+            sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+          elif [[ -d /Applications/Xcode_26.2.app ]]; then
+            sudo xcode-select -s /Applications/Xcode_26.2.app/Contents/Developer
+          elif [[ -d /Applications/Xcode_26.1.app ]]; then
+            sudo xcode-select -s /Applications/Xcode_26.1.app/Contents/Developer
+          elif [[ -d /Applications/Xcode_26.0.app ]]; then
+            sudo xcode-select -s /Applications/Xcode_26.0.app/Contents/Developer
+          elif [[ -d /Applications/Xcode_26.app ]]; then
+            sudo xcode-select -s /Applications/Xcode_26.app/Contents/Developer
+          else
+            echo "Xcode 26.x not found under /Applications" >&2
+            exit 1
+          fi
+          xcode-select -p
+          xcodebuild -version
+          xcodebuild -version | head -n 1 | grep -E 'Xcode 2[6-9]'
+      - name: Package unsigned IPA
+        run: bash scripts/package-unsigned-ipa.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SSHBrowser-unsigned-ipa-intel-host
+          path: build/SSHBrowser-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
