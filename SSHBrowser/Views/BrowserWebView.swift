@@ -11,6 +11,7 @@ struct BrowserWebView: UIViewRepresentable {
     var socksPort: UInt16?
     var proxyExpected: Bool
     var desktopMode: Bool
+    var isIncognito: Bool
     var command: BrowserCommand?
     var commandNonce: Int
     var onEvent: (WebViewEvent) -> Void
@@ -21,7 +22,7 @@ struct BrowserWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = WKWebsiteDataStore.default()
+        configuration.websiteDataStore = isIncognito ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore.default()
         configuration.allowsInlineMediaPlayback = true
         applyProxy(to: configuration.websiteDataStore, port: socksPort)
 
@@ -101,6 +102,7 @@ struct BrowserWebView: UIViewRepresentable {
         case translated(Bool)
         case snapshot(Data)
         case openURL(URL, newTab: Bool)
+        case googleIdentity(String?)
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
@@ -238,7 +240,38 @@ struct BrowserWebView: UIViewRepresentable {
                 webView.reload()
             case .takeSnapshot:
                 captureSnapshot(webView)
+            case .probeGoogleIdentity:
+                Task { await probeGoogleIdentity(webView) }
             }
+        }
+
+        private func probeGoogleIdentity(_ webView: WKWebView) async {
+            guard let host = webView.url?.host?.lowercased(), host.contains("google.") || host.contains("youtube.") else { return }
+            let js = """
+            (function(){
+              try {
+                const text = (document.body && (document.body.innerText || '')) || '';
+                const mail = text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/i);
+                if (mail && mail[0] && mail[0].length < 80) return mail[0];
+                const aria = document.querySelector('[aria-label*="@"]');
+                if (aria) {
+                  const label = aria.getAttribute('aria-label') || '';
+                  const m = label.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/i);
+                  if (m) return m[0];
+                }
+                const img = document.querySelector('img[alt*="@"]');
+                if (img) {
+                  const alt = img.getAttribute('alt') || '';
+                  const m = alt.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/i);
+                  if (m) return m[0];
+                }
+              } catch (e) {}
+              return null;
+            })();
+            """
+            let raw = try? await webView.evaluateJavaScript(js)
+            let hint = raw as? String
+            emit(.googleIdentity(hint))
         }
 
         private func captureSnapshot(_ webView: WKWebView) {
@@ -351,9 +384,11 @@ struct BrowserWebView: UIViewRepresentable {
             if let url = webView.url {
                 emit(.history(title: webView.title ?? url.host ?? "", url: url.absoluteString))
             }
-            // Soft snapshot for tab switcher; do not block UI.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 self?.captureSnapshot(webView)
+            }
+            if let host = webView.url?.host?.lowercased(), host.contains("google.") || host.contains("youtube.") {
+                Task { await self.probeGoogleIdentity(webView) }
             }
         }
 

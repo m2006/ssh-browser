@@ -30,9 +30,27 @@ struct TabsSheet: View {
                     Button("完成") { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        model.newTab()
-                        dismiss()
+                    Menu {
+                        Button {
+                            model.newTab()
+                            dismiss()
+                        } label: {
+                            Label("新标签页", systemImage: "plus")
+                        }
+                        Button {
+                            model.newTab(incognito: true)
+                            dismiss()
+                        } label: {
+                            Label("新无痕标签页", systemImage: "eyeglasses")
+                        }
+                        if model.canReopenClosedTab {
+                            Button {
+                                model.reopenClosedTab()
+                                dismiss()
+                            } label: {
+                                Label("重新打开关闭的标签页", systemImage: "arrow.uturn.backward")
+                            }
+                        }
                     } label: {
                         Image(systemName: "plus")
                     }
@@ -85,19 +103,26 @@ private struct TabCard: View {
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    Text(tab.isStartPage ? "起始页" : (tab.url.host ?? tab.url.absoluteString))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        if tab.isIncognito {
+                            Image(systemName: "eyeglasses")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(tab.isStartPage ? (tab.isIncognito ? "无痕起始页" : "起始页") : (tab.url.host ?? tab.url.absoluteString))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.secondarySystemBackground))
+                .background(tab.isIncognito ? Color.black.opacity(0.35) : Color(.secondarySystemBackground))
             }
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                    .stroke(tab.isIncognito ? Color.purple.opacity(0.35) : Color.primary.opacity(0.08), lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
@@ -305,6 +330,35 @@ struct SettingsSheet: View {
         NavigationStack {
             Form {
                 Section {
+                    HStack(spacing: 12) {
+                        GoogleAvatarView(account: model.googleAccount, size: 40)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.googleAccount.statusTitle)
+                            Text("网页登录 · 非 Chrome 同步")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(model.googleAccount.isSignedIn ? "管理" : "登录") {
+                            dismiss()
+                            model.openGoogleSignIn()
+                        }
+                    }
+                    if model.googleAccount.isSignedIn {
+                        Button("退出此浏览器的谷歌登录", role: .destructive) {
+                            Task {
+                                await model.googleAccount.signOutWebSession()
+                                model.flash("已退出谷歌网页登录", good: true)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("谷歌账号")
+                } footer: {
+                    Text("在应用内打开 Google 登录页。不会收集谷歌密码，也不能同步官方 Chrome 的书签与密码。")
+                }
+
+                Section {
                     Picker("线路", selection: Binding(get: { routes.mode }, set: { routes.mode = $0 })) {
                         ForEach(RouteMode.allCases) { mode in
                             Text(mode.title).tag(mode)
@@ -397,7 +451,7 @@ struct SettingsSheet: View {
 
                 Section("关于") {
                     LabeledContent("版本", value: "1.1.0")
-                    Text("澜浏览器是带应用内 SSH 代理的浏览器，不是系统 VPN。网页翻译用本机翻译，不会把页面发给第三方翻译网站。")
+                    Text("澜浏览器是带应用内 SSH 代理的完整浏览器，不是系统 VPN，也不是 Google 官方 Chrome。网页翻译用本机翻译，不会把页面发给第三方翻译网站。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -424,6 +478,12 @@ struct SettingsSheet: View {
             model.history.clear()
         }
         await BrowsingDataCleaner.clear(history: model.history, cookies: clearCookies, cache: clearCache)
+        if clearCookies {
+            await model.googleAccount.refreshFromCookies()
+            if !model.googleAccount.isSignedIn {
+                model.googleAccount.clearLocalIdentity()
+            }
+        }
         model.flash("已清除所选数据", good: true)
     }
 }

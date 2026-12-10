@@ -55,11 +55,13 @@ struct BrowserChrome: View {
         .sheet(isPresented: $model.showHistory) { HistorySheet().environmentObject(model) }
         .sheet(isPresented: $model.showDownloads) { DownloadsSheet().environmentObject(model) }
         .sheet(isPresented: $model.showSettings) { SettingsSheet().environmentObject(model) }
+        .sheet(isPresented: $model.showGoogleAccount) { GoogleAccountSheet().environmentObject(model) }
         .sheet(item: shareItem) { item in
             ActivityView(items: [item.url])
         }
         .task {
             syncAddressDraft()
+            await model.googleAccount.refreshFromCookies()
             if model.prefs.autoConnectSSH {
                 await model.routes.autoConnectIfNeeded()
             }
@@ -175,6 +177,7 @@ struct BrowserChrome: View {
                 Group {
                     if tab.isStartPage {
                         StartPageView(
+                            isIncognito: tab.isIncognito,
                             onSearch: { query in
                                 addressDraft = query
                                 model.openAddress(query)
@@ -190,6 +193,7 @@ struct BrowserChrome: View {
                             socksPort: model.proxyPort,
                             proxyExpected: model.proxyExpected,
                             desktopMode: tab.desktopMode,
+                            isIncognito: tab.isIncognito,
                             command: model.pendingCommand?.tabID == tab.id ? model.pendingCommand?.command : nil,
                             commandNonce: model.commandNonce,
                             onEvent: { event in handle(event, tabID: tab.id) }
@@ -266,7 +270,15 @@ struct BrowserChrome: View {
                     .padding(.vertical, 10)
             }
             Menu {
+                Button { model.showGoogleAccount = true } label: {
+                    Label(model.googleAccount.isSignedIn ? model.googleAccount.statusTitle : "谷歌账号", systemImage: "person.crop.circle")
+                }
+                Divider()
                 Button { model.newTab() } label: { Label("新标签页", systemImage: "plus") }
+                Button { model.newTab(incognito: true) } label: { Label("新无痕标签页", systemImage: "eyeglasses") }
+                if model.canReopenClosedTab {
+                    Button { model.reopenClosedTab() } label: { Label("重新打开关闭的标签页", systemImage: "arrow.uturn.backward") }
+                }
                 Button { model.showHistory = true } label: { Label("历史记录", systemImage: "clock") }
                 Button { model.showDownloads = true } label: { Label("下载内容", systemImage: "arrow.down.circle") }
                 Button { model.showBookmarks = true } label: { Label("书签", systemImage: "bookmark") }
@@ -419,7 +431,9 @@ struct BrowserChrome: View {
                 $0.canGoForward = canForward
             }
         case .history(let title, let url):
-            model.history.record(title: title, url: url)
+            if let tab = model.tabs.first(where: { $0.id == tabID }), !tab.isIncognito {
+                model.history.record(title: title, url: url)
+            }
         case .download(let item):
             model.downloads.add(
                 fileName: item.fileName,
@@ -436,6 +450,11 @@ struct BrowserChrome: View {
             model.updateTab(id: tabID) { $0.snapshotJPEG = data }
         case .openURL(let url, let newTab):
             model.openURL(url, inNewTab: newTab)
+        case .googleIdentity(let hint):
+            Task {
+                await model.googleAccount.refreshFromCookies()
+                model.googleAccount.adoptIdentityHint(hint)
+            }
         }
     }
 }
@@ -475,6 +494,7 @@ struct TabCountBadge: View {
 
 struct StartPageView: View {
     @EnvironmentObject private var model: BrowserModel
+    var isIncognito: Bool
     var onSearch: (String) -> Void
     var onOpen: (URL) -> Void
     @State private var query = ""
@@ -485,10 +505,29 @@ struct StartPageView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 28) {
-                Spacer().frame(height: 36)
-                Text("澜浏览器")
+                HStack {
+                    Spacer()
+                    Button {
+                        model.showGoogleAccount = true
+                    } label: {
+                        GoogleAvatarView(account: model.googleAccount)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+
+                Text(isIncognito ? "无痕浏览" : "澜浏览器")
                     .font(.system(size: 28, weight: .semibold, design: .rounded))
                     .foregroundStyle(.primary)
+
+                if isIncognito {
+                    Text("无痕标签不会保存浏览历史；关闭后网站数据会丢弃。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 32)
+                }
 
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass")
@@ -509,7 +548,9 @@ struct StartPageView: View {
                 .background(Color(.secondarySystemBackground), in: Capsule())
                 .padding(.horizontal, 28)
 
-                shortcutsSection
+                if !isIncognito {
+                    shortcutsSection
+                }
                 Spacer(minLength: 40)
             }
             .frame(maxWidth: .infinity)
@@ -567,6 +608,87 @@ struct StartPageView: View {
             return host.replacingOccurrences(of: "www.", with: "")
         }
         return title
+    }
+}
+
+struct GoogleAvatarView: View {
+    @ObservedObject var account: GoogleAccountStore
+    var size: CGFloat = 34
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(account.isSignedIn ? Color.accentColor.opacity(0.9) : Color(.tertiarySystemFill))
+                .frame(width: size, height: size)
+            if account.isSignedIn {
+                Text(account.avatarText)
+                    .font(.system(size: size * 0.42, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+            } else {
+                Image(systemName: "person.fill")
+                    .font(.system(size: size * 0.42, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .overlay(Circle().stroke(Color.primary.opacity(0.08), lineWidth: 1))
+        .accessibilityLabel(account.isSignedIn ? account.statusTitle : "谷歌账号")
+    }
+}
+
+struct GoogleAccountSheet: View {
+    @EnvironmentObject private var model: BrowserModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 14) {
+                        GoogleAvatarView(account: model.googleAccount, size: 48)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(model.googleAccount.statusTitle)
+                                .font(.headline)
+                            Text(model.googleAccount.isSignedIn
+                                 ? "此浏览器里的谷歌网页已登录。不是官方 Chrome 同步。"
+                                 : "登录后可在本应用内使用谷歌网页服务。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Section {
+                    Button("登录 / 管理账号") {
+                        dismiss()
+                        model.openGoogleSignIn()
+                    }
+                    if model.googleAccount.isSignedIn {
+                        Button("打开 Google 账号主页") {
+                            dismiss()
+                            model.openGoogleManage()
+                        }
+                        Button("退出此浏览器的谷歌登录", role: .destructive) {
+                            Task {
+                                await model.googleAccount.signOutWebSession()
+                                model.flash("已退出谷歌网页登录", good: true)
+                            }
+                        }
+                    }
+                } footer: {
+                    Text("会在应用内打开 Google 自己的登录页（accounts.google.com），走当前线路。澜浏览器不会收集谷歌密码，也不会接入 Chrome 同步。")
+                }
+            }
+            .navigationTitle("谷歌账号")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .task { await model.googleAccount.refreshFromCookies() }
+        }
+        .preferredColorScheme(model.preferredColorScheme)
     }
 }
 

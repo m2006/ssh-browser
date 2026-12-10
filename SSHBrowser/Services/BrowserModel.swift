@@ -14,13 +14,14 @@ struct BrowserTab: Identifiable, Equatable {
     var findText: String
     var isStartPage: Bool
     var desktopMode: Bool
+    var isIncognito: Bool
     var snapshotJPEG: Data?
 
-    static func startPage() -> BrowserTab {
+    static func startPage(incognito: Bool = false) -> BrowserTab {
         BrowserTab(
             id: UUID(),
-            url: URL(string: "about:home")!,
-            title: "新标签页",
+            url: URL(string: incognito ? "about:incognito" : "about:home")!,
+            title: incognito ? "无痕标签页" : "新标签页",
             addressText: "",
             canGoBack: false,
             canGoForward: false,
@@ -29,11 +30,12 @@ struct BrowserTab: Identifiable, Equatable {
             findText: "",
             isStartPage: true,
             desktopMode: false,
+            isIncognito: incognito,
             snapshotJPEG: nil
         )
     }
 
-    static func page(url: URL) -> BrowserTab {
+    static func page(url: URL, incognito: Bool = false) -> BrowserTab {
         BrowserTab(
             id: UUID(),
             url: url,
@@ -46,9 +48,17 @@ struct BrowserTab: Identifiable, Equatable {
             findText: "",
             isStartPage: false,
             desktopMode: false,
+            isIncognito: incognito,
             snapshotJPEG: nil
         )
     }
+}
+
+struct ClosedTabRecord: Identifiable, Equatable {
+    let id: UUID
+    var url: URL
+    var title: String
+    var isIncognito: Bool
 }
 
 enum WebPhase: Equatable {
@@ -69,6 +79,7 @@ enum BrowserCommand: Equatable {
     case restoreOriginal
     case setDesktopMode(Bool)
     case takeSnapshot
+    case probeGoogleIdentity
 }
 
 /// Progress lives outside `tabs` so KVO progress does not refresh the WKWebView tree.
@@ -113,12 +124,14 @@ final class ProgressStore: ObservableObject {
 final class BrowserModel: ObservableObject {
     @Published var tabs: [BrowserTab]
     @Published var activeTabID: UUID
+    @Published var recentlyClosed: [ClosedTabRecord] = []
     @Published var showTabs = false
     @Published var showBookmarks = false
     @Published var showHistory = false
     @Published var showDownloads = false
     @Published var showSettings = false
     @Published var showFind = false
+    @Published var showGoogleAccount = false
     @Published var shareURL: URL?
     @Published var banner: String?
     @Published var bannerGood = true
@@ -132,6 +145,7 @@ final class BrowserModel: ObservableObject {
     let history: HistoryStore
     let downloads: DownloadStore
     let progress: ProgressStore
+    let googleAccount: GoogleAccountStore
 
     private var bannerTask: Task<Void, Never>?
 
@@ -143,6 +157,7 @@ final class BrowserModel: ObservableObject {
         self.history = HistoryStore()
         self.downloads = DownloadStore()
         self.progress = ProgressStore()
+        self.googleAccount = GoogleAccountStore()
         let first = BrowserTab.startPage()
         tabs = [first]
         activeTabID = first.id
@@ -154,8 +169,11 @@ final class BrowserModel: ObservableObject {
     }
 
     var preferredColorScheme: ColorScheme? {
-        prefs.appearance.colorScheme
+        if activeTab.isIncognito { return .dark }
+        return prefs.appearance.colorScheme
     }
+
+    var canReopenClosedTab: Bool { !recentlyClosed.isEmpty }
 
     func updateActive(_ mutate: (inout BrowserTab) -> Void) {
         guard let index = tabs.firstIndex(where: { $0.id == activeTabID }) else { return }
@@ -187,19 +205,37 @@ final class BrowserModel: ObservableObject {
         issue(.load(url))
     }
 
-    func openURL(_ url: URL, inNewTab: Bool = false) {
+    func openURL(_ url: URL, inNewTab: Bool = false, incognito: Bool? = nil) {
+        let useIncognito = incognito ?? activeTab.isIncognito
         if inNewTab {
-            let tab = BrowserTab.page(url: url)
+            let tab = BrowserTab.page(url: url, incognito: useIncognito)
             tabs.append(tab)
             activeTabID = tab.id
             progress.setActive(tab.id)
             issue(.load(url), tabID: tab.id)
         } else {
-            navigate(to: url)
+            if useIncognito != activeTab.isIncognito {
+                let tab = BrowserTab.page(url: url, incognito: useIncognito)
+                tabs.append(tab)
+                activeTabID = tab.id
+                progress.setActive(tab.id)
+                issue(.load(url), tabID: tab.id)
+            } else {
+                navigate(to: url)
+            }
         }
     }
 
-    func newTab() {
+    func newTab(incognito: Bool = false) {
+        if incognito {
+            let tab = BrowserTab.startPage(incognito: true)
+            tabs.append(tab)
+            activeTabID = tab.id
+            progress.setActive(tab.id)
+            showTabs = false
+            isEditingAddress = false
+            return
+        }
         switch prefs.newTabMode {
         case .startPage:
             let tab = BrowserTab.startPage()
@@ -219,6 +255,9 @@ final class BrowserModel: ObservableObject {
     }
 
     func closeTab(_ id: UUID) {
+        if let tab = tabs.first(where: { $0.id == id }), !tab.isStartPage {
+            pushClosed(tab)
+        }
         progress.remove(id)
         guard tabs.count > 1 else {
             let fresh = BrowserTab.startPage()
@@ -234,8 +273,29 @@ final class BrowserModel: ObservableObject {
         }
     }
 
+    func reopenClosedTab() {
+        guard let record = recentlyClosed.first else { return }
+        recentlyClosed.removeFirst()
+        let tab = BrowserTab.page(url: record.url, incognito: record.isIncognito)
+        var restored = tab
+        restored.title = record.title
+        tabs.append(restored)
+        activeTabID = restored.id
+        progress.setActive(restored.id)
+        issue(.load(record.url), tabID: restored.id)
+        showTabs = false
+    }
+
+    private func pushClosed(_ tab: BrowserTab) {
+        let record = ClosedTabRecord(id: UUID(), url: tab.url, title: tab.title, isIncognito: tab.isIncognito)
+        recentlyClosed.removeAll { $0.url == record.url && $0.isIncognito == record.isIncognito }
+        recentlyClosed.insert(record, at: 0)
+        if recentlyClosed.count > 20 {
+            recentlyClosed = Array(recentlyClosed.prefix(20))
+        }
+    }
+
     func selectTab(_ id: UUID) {
-        // Snapshot current tab before leaving.
         if activeTabID != id, !activeTab.isStartPage {
             issue(.takeSnapshot, tabID: activeTabID)
         }
@@ -248,6 +308,28 @@ final class BrowserModel: ObservableObject {
     func issue(_ command: BrowserCommand, tabID: UUID? = nil) {
         pendingCommand = (tabID ?? activeTabID, command)
         commandNonce += 1
+    }
+
+    func openGoogleSignIn() {
+        showGoogleAccount = false
+        showSettings = false
+        // Google web session must live in the persistent (non-incognito) data store.
+        if activeTab.isIncognito {
+            let tab = BrowserTab.page(url: GoogleAccountStore.signInURL, incognito: false)
+            tabs.append(tab)
+            activeTabID = tab.id
+            progress.setActive(tab.id)
+            issue(.load(GoogleAccountStore.signInURL), tabID: tab.id)
+        } else {
+            navigate(to: GoogleAccountStore.signInURL)
+        }
+        flash("正在打开谷歌登录页（走当前线路）", good: true)
+    }
+
+    func openGoogleManage() {
+        showGoogleAccount = false
+        showSettings = false
+        openURL(GoogleAccountStore.manageURL, inNewTab: true, incognito: false)
     }
 
     func toggleBookmark() {
@@ -307,13 +389,15 @@ final class BrowserModel: ObservableObject {
             }
             if out.count >= 8 { break }
         }
-        for item in history.items {
-            if item.title.lowercased().contains(q) || item.url.lowercased().contains(q) {
-                if seen.insert(item.url).inserted {
-                    out.append(Suggestion(title: item.title, url: item.url, kind: .history))
+        if !activeTab.isIncognito {
+            for item in history.items {
+                if item.title.lowercased().contains(q) || item.url.lowercased().contains(q) {
+                    if seen.insert(item.url).inserted {
+                        out.append(Suggestion(title: item.title, url: item.url, kind: .history))
+                    }
                 }
+                if out.count >= 12 { break }
             }
-            if out.count >= 12 { break }
         }
         return out
     }
