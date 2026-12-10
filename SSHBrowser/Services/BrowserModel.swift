@@ -151,6 +151,7 @@ final class BrowserModel: ObservableObject {
     let googleAccount: GoogleAccountStore
     let favicons: FaviconStore
     let agent: AgentStore
+    let plugins: PluginStore
     private let avatarProbe = GoogleAvatarProbe()
     private var pageContextContinuation: CheckedContinuation<AgentPageContext, Never>?
 
@@ -168,6 +169,7 @@ final class BrowserModel: ObservableObject {
         self.googleAccount = GoogleAccountStore()
         self.favicons = FaviconStore()
         self.agent = AgentStore()
+        self.plugins = PluginStore()
         let first = BrowserTab.startPage()
         tabs = [first]
         activeTabID = first.id

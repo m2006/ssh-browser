@@ -8,31 +8,34 @@ struct BrowserChrome: View {
     @FocusState private var addressFocused: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
+        ZStack {
+            webStack
+            if !model.proxyReady && !model.activeTab.isStartPage {
+                statusOverlay(
+                    title: "代理还没有就绪",
+                    message: model.routes.blockedReason
+                )
+            } else if case .failed(let message) = model.activeTab.phase, !model.activeTab.isStartPage {
+                statusOverlay(title: "网页没有打开", message: message, retry: true)
+            }
+
+            if model.isEditingAddress && !addressDraft.isEmpty {
+                suggestionsOverlay
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .top, spacing: 0) {
             if !model.activeTab.isStartPage {
                 topChrome
             }
-            ZStack {
-                webStack
-                if !model.proxyReady && !model.activeTab.isStartPage {
-                    statusOverlay(
-                        title: "代理还没有就绪",
-                        message: model.routes.blockedReason
-                    )
-                } else if case .failed(let message) = model.activeTab.phase, !model.activeTab.isStartPage {
-                    statusOverlay(title: "网页没有打开", message: message, retry: true)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                if model.showFind {
+                    findBar
                 }
-
-                if model.isEditingAddress && !addressDraft.isEmpty {
-                    suggestionsOverlay
-                }
+                bottomToolbar
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            if model.showFind {
-                findBar
-            }
-            bottomToolbar
         }
         .background(Color(.systemBackground).ignoresSafeArea())
         .overlay(alignment: .top) {
@@ -63,6 +66,7 @@ struct BrowserChrome: View {
                 .environmentObject(model.prefs)
                 .environmentObject(model.startPage)
                 .environmentObject(model.favicons)
+                .environmentObject(model.plugins)
         }
         .sheet(isPresented: $model.showGoogleAccount) { GoogleAccountSheet().environmentObject(model) }
         .sheet(isPresented: $model.showAgent) {
@@ -143,14 +147,18 @@ struct BrowserChrome: View {
                 .accessibilityLabel(model.googleAccount.isSignedIn ? model.googleAccount.statusTitle : "谷歌账号")
             }
             .padding(.horizontal, 12)
-            .padding(.top, 8)
-            .padding(.bottom, 8)
+            .padding(.top, 10)
+            .padding(.bottom, 10)
 
             ProgressLine()
                 .environmentObject(model.progress)
                 .frame(height: 2)
         }
-        .background(.bar)
+        .background {
+            Rectangle()
+                .fill(.bar)
+                .ignoresSafeArea(edges: .top)
+        }
     }
 
     private var agentChromeButton: some View {
@@ -252,10 +260,12 @@ struct BrowserChrome: View {
                             isIncognito: tab.isIncognito,
                             wantsWebDark: model.prefs.wantsWebDark(preferredScheme: model.preferredColorScheme),
                             forceWebDark: model.prefs.forceWebDark,
+                            pluginRevision: model.plugins.revision,
                             command: model.pendingCommand?.tabID == tab.id ? model.pendingCommand?.command : nil,
                             commandNonce: model.commandNonce,
                             onEvent: { event in handle(event, tabID: tab.id) }
                         )
+                        .environmentObject(model.plugins)
                     }
                 }
                 .opacity(tab.id == model.activeTabID ? 1 : 0)
@@ -376,9 +386,13 @@ struct BrowserChrome: View {
             }
         }
         .padding(.horizontal, 4)
-        .padding(.top, 4)
-        .padding(.bottom, 2)
-        .background(.bar)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .background {
+            Rectangle()
+                .fill(.bar)
+                .ignoresSafeArea(edges: .bottom)
+        }
     }
 
     private var findBar: some View {
@@ -603,7 +617,7 @@ struct StartPageView: View {
                     }
 
                     if startPage.showTitle || isIncognito {
-                        Text(isIncognito ? "无痕浏览" : "澜浏览器")
+                        Text(isIncognito ? "无痕浏览" : "澜览")
                             .font(.system(size: 26, weight: .semibold, design: .rounded))
                             .foregroundStyle(primaryText)
                     }
@@ -912,7 +926,7 @@ struct GoogleAccountSheet: View {
                         }
                     }
                 } footer: {
-                    Text("会在应用内打开 Google 自己的网页（登录页 / Gmail），走当前线路。未签名安装没有系统推送权限，这里不会做邮件推送或后台未读轮询。澜浏览器不会收集谷歌密码，也不会接入 Chrome 同步。")
+                    Text("会在应用内打开 Google 自己的网页（登录页 / Gmail），走当前线路。未签名安装没有系统推送权限，这里不会做邮件推送或后台未读轮询。澜览不会收集谷歌密码，也不会接入 Chrome 同步。")
                 }
             }
             .navigationTitle("谷歌账号")

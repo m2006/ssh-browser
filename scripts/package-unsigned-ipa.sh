@@ -83,7 +83,7 @@ MINOS="$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$INFO" 2>/dev/nul
 
 [[ "$EXEC" == "SSHBrowser" ]]
 [[ "$NAME" == "SSHBrowser" ]]
-[[ "$DISP" == "澜浏览器" ]]
+[[ "$DISP" == "澜览" ]]
 [[ -f "$STAGE/Payload/SSHBrowser.app/SSHBrowser" ]]
 
 echo "Executable: $EXEC"

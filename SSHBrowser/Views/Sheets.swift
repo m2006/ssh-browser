@@ -328,7 +328,7 @@ struct SettingsSheet: View {
     @State private var clearCache = true
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.0"
     }
 
     var body: some View {
@@ -427,6 +427,26 @@ struct SettingsSheet: View {
 
                 Section {
                     NavigationLink {
+                        PluginSettingsView()
+                            .environmentObject(model.plugins)
+                    } label: {
+                        HStack {
+                            Text("插件")
+                            Spacer()
+                            Text(model.plugins.plugins.isEmpty ? "未安装" : "\(model.plugins.enabledCount)/\(model.plugins.plugins.count) 启用")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text("插件")
+                } footer: {
+                    Text("可导入用户脚本、CSS、拦截规则，以及 Chrome/Edge 扩展包的 content_scripts。后台脚本、弹窗和 chrome.* API 不可用。")
+                }
+
+}
+
+                Section {
+                    NavigationLink {
                         StartPageSettingsView()
                             .environmentObject(model)
                     } label: {
@@ -487,7 +507,7 @@ struct SettingsSheet: View {
 
                 Section("关于") {
                     LabeledContent("版本", value: appVersion)
-                    Text("澜浏览器是带应用内代理的完整浏览器，不是系统 VPN，也不是 Google 官方 Chrome。网页翻译用本机翻译，不会把页面发给第三方翻译网站。")
+                    Text("澜览是带应用内代理的完整浏览器，不是系统 VPN，也不是 Google 官方 Chrome。网页翻译用本机翻译，不会把页面发给第三方翻译网站。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -645,7 +665,132 @@ struct ProxySettingsView: View {
                 } footer: {
                     Text("直接配给 WebView，不再套一层 SSH。只填你自己的 SOCKS5 服务器。")
                 }
+            
+            if routes.mode == .smart {
+                Section {
+                    Picker("默认动作", selection: Binding(get: { routes.smartDefaultAction }, set: {
+                        routes.smartDefaultAction = $0
+                        routes.saveSmartSettings()
+                    })) {
+                        ForEach(SmartRouteAction.allCases) { action in
+                            Text(action.title).tag(action)
+                        }
+                    }
+                    Picker("代理线路", selection: Binding(get: { routes.smartUpstreamKind }, set: {
+                        routes.smartUpstreamKind = $0
+                        routes.saveSmartSettings()
+                    })) {
+                        ForEach(SmartUpstreamKind.allCases) { kind in
+                            Text(kind.title).tag(kind)
+                        }
+                    }
+                } header: {
+                    Text("智能切换")
+                } footer: {
+                    Text("没有命中规则时用默认动作。按规则应走代理但线路未就绪时，这条连接会失败，不会偷偷直连。WKWebView 本身不能按请求分流，所以这里用本地 SOCKS 转发。")
+                }
+
+                Section {
+                    ForEach(routes.smartRules) { rule in
+                        HStack {
+                            TextField("域名", text: Binding(get: { rule.pattern }, set: { newValue in
+                                var updated = rule
+                                updated.pattern = newValue
+                                routes.updateSmartRule(updated)
+                            }))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            Picker("", selection: Binding(get: { rule.action }, set: { newValue in
+                                var updated = rule
+                                updated.action = newValue
+                                routes.updateSmartRule(updated)
+                            })) {
+                                ForEach(SmartRouteAction.allCases) { action in
+                                    Text(action.title).tag(action)
+                                }
+                            }
+                            .labelsHidden()
+                        }
+                        .swipeActions {
+                            Button(role: .destructive) {
+                                routes.removeSmartRule(id: rule.id)
+                            } label: { Label("删除", systemImage: "trash") }
+                        }
+                    }
+                    Button("添加规则") {
+                        routes.addSmartRule(pattern: "example.com", action: .proxy)
+                    }
+                } header: {
+                    Text("规则")
+                } footer: {
+                    Text("域名用后缀匹配，例如 google.com 会匹配 www.google.com；也可用 *.youtube.com。")
+                }
+
+                if routes.smartUpstreamKind == .ssh {
+                    Section {
+                        TextField("服务器", text: Binding(get: { routes.host }, set: { routes.host = $0 }))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        TextField("端口", text: Binding(get: { routes.portText }, set: { routes.portText = $0 }))
+                            .keyboardType(.numberPad)
+                        TextField("用户名", text: Binding(get: { routes.username }, set: { routes.username = $0 }))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        SecureField("密码", text: Binding(get: { routes.password }, set: { routes.password = $0 }))
+                        TextField("未加密私钥（OpenSSH Ed25519 / RSA）", text: Binding(get: { routes.privateKey }, set: { routes.privateKey = $0 }), axis: .vertical)
+                            .lineLimit(3...8)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.system(.footnote, design: .monospaced))
+                        HStack {
+                            Button(routes.isConnecting ? "连接中…" : "连接") {
+                                Task { await routes.connect() }
+                            }
+                            .disabled(routes.isConnecting)
+                            Spacer()
+                            Button("断开", role: .destructive) { routes.disconnect() }
+                        }
+                    } header: {
+                        Text("智能切换 · 我的 SSH")
+                    }
+                }
+
+                if routes.smartUpstreamKind == .httpProxy {
+                    Section {
+                        TextField("主机", text: Binding(get: { routes.httpHost }, set: { routes.httpHost = $0; routes.saveExternalProxySecrets() }))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        TextField("端口", text: Binding(get: { routes.httpPortText }, set: { routes.httpPortText = $0; routes.saveExternalProxySecrets() }))
+                            .keyboardType(.numberPad)
+                        TextField("用户名（可选）", text: Binding(get: { routes.httpUsername }, set: { routes.httpUsername = $0; routes.saveExternalProxySecrets() }))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        SecureField("密码（可选）", text: Binding(get: { routes.httpPassword }, set: { routes.httpPassword = $0; routes.saveExternalProxySecrets() }))
+                    } header: {
+                        Text("智能切换 · HTTP 代理")
+                    }
+                }
+
+                if routes.smartUpstreamKind == .socks5Proxy {
+                    Section {
+                        TextField("主机", text: Binding(get: { routes.socks5Host }, set: { routes.socks5Host = $0; routes.saveExternalProxySecrets() }))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        TextField("端口", text: Binding(get: { routes.socks5PortText }, set: { routes.socks5PortText = $0; routes.saveExternalProxySecrets() }))
+                            .keyboardType(.numberPad)
+                        TextField("用户名（可选）", text: Binding(get: { routes.socks5Username }, set: { routes.socks5Username = $0; routes.saveExternalProxySecrets() }))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        SecureField("密码（可选）", text: Binding(get: { routes.socks5Password }, set: { routes.socks5Password = $0; routes.saveExternalProxySecrets() }))
+                    } header: {
+                        Text("智能切换 · SOCKS5 代理")
+                    }
+                }
             }
+}
         }
         .navigationTitle("代理")
         .navigationBarTitleDisplayMode(.inline)
@@ -694,7 +839,7 @@ struct StartPageSettingsView: View {
 
             Section("显示内容") {
                 Toggle("显示时间日期", isOn: Binding(get: { startPage.showClock }, set: { startPage.showClock = $0 }))
-                Toggle("显示「澜浏览器」标题", isOn: Binding(get: { startPage.showTitle }, set: { startPage.showTitle = $0 }))
+                Toggle("显示「澜览」标题", isOn: Binding(get: { startPage.showTitle }, set: { startPage.showTitle = $0 }))
                 Toggle("显示快捷方式", isOn: Binding(get: { startPage.showShortcuts }, set: { startPage.showShortcuts = $0 }))
             }
 
@@ -1030,7 +1175,7 @@ struct AgentSettingsView: View {
             } header: {
                 Text("OpenAI 兼容接口")
             } footer: {
-                Text("地址可填 https://api.openai.com/v1 或完整的 …/chat/completions。密钥不会写入普通设置，只进本机钥匙串。澜浏览器不内置任何第三方密钥。")
+                Text("地址可填 https://api.openai.com/v1 或完整的 …/chat/completions。密钥不会写入普通设置，只进本机钥匙串。澜览不内置任何第三方密钥。")
             }
 
             Section("状态") {

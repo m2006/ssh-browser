@@ -7,6 +7,7 @@ import Translation
 #endif
 
 struct BrowserWebView: UIViewRepresentable {
+    @EnvironmentObject private var plugins: PluginStore
     var tabID: UUID
     var proxySpec: BrowserProxySpec?
     var proxyExpected: Bool
@@ -14,6 +15,7 @@ struct BrowserWebView: UIViewRepresentable {
     var isIncognito: Bool
     var wantsWebDark: Bool
     var forceWebDark: Bool
+    var pluginRevision: Int
     var command: BrowserCommand?
     var commandNonce: Int
     var onEvent: (WebViewEvent) -> Void
@@ -29,6 +31,8 @@ struct BrowserWebView: UIViewRepresentable {
         Self.applyProxy(to: configuration.websiteDataStore, spec: proxySpec)
 
         let web = WKWebView(frame: .zero, configuration: configuration)
+        context.coordinator.plugins = plugins
+        context.coordinator.appliedPluginRevision = -1
         web.isOpaque = true
         web.backgroundColor = .systemBackground
         web.scrollView.backgroundColor = .systemBackground
@@ -51,6 +55,8 @@ struct BrowserWebView: UIViewRepresentable {
         refresh.addTarget(context.coordinator, action: #selector(Coordinator.handleRefresh(_:)), for: .valueChanged)
         web.scrollView.refreshControl = refresh
         context.coordinator.refreshControl = refresh
+        Task { await plugins.applyToUserContentController(web.configuration.userContentController) }
+        context.coordinator.appliedPluginRevision = pluginRevision
 
         return web
     }
@@ -59,6 +65,11 @@ struct BrowserWebView: UIViewRepresentable {
         context.coordinator.tabID = tabID
         context.coordinator.onEvent = onEvent
         context.coordinator.proxyExpected = proxyExpected
+        context.coordinator.plugins = plugins
+        if context.coordinator.appliedPluginRevision != pluginRevision {
+            context.coordinator.appliedPluginRevision = pluginRevision
+            Task { await plugins.applyToUserContentController(webView.configuration.userContentController) }
+        }
 
         if context.coordinator.desktopMode != desktopMode {
             context.coordinator.desktopMode = desktopMode
@@ -161,6 +172,8 @@ struct BrowserWebView: UIViewRepresentable {
         var onEvent: (WebViewEvent) -> Void
         var appliedSpec: BrowserProxySpec?
         var appliedNonce = -1
+        var appliedPluginRevision = -1
+        weak var plugins: PluginStore?
         var proxyExpected = false
         var desktopMode = false
         var wantsWebDark = false
