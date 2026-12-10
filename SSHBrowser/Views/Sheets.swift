@@ -443,7 +443,6 @@ struct SettingsSheet: View {
                     Text("可导入用户脚本、CSS、拦截规则，以及 Chrome/Edge 扩展包的 content_scripts。后台脚本、弹窗和 chrome.* API 不可用。")
                 }
 
-}
 
                 Section {
                     NavigationLink {
