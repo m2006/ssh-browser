@@ -65,6 +65,12 @@ struct BrowserChrome: View {
                 .environmentObject(model.favicons)
         }
         .sheet(isPresented: $model.showGoogleAccount) { GoogleAccountSheet().environmentObject(model) }
+        .sheet(isPresented: $model.showAgent) {
+            AgentChatSheet()
+                .environmentObject(model)
+                .environmentObject(model.agent)
+                .environmentObject(model.prefs)
+        }
         .sheet(item: shareItem) { item in
             ActivityView(items: [item.url])
         }
@@ -124,8 +130,17 @@ struct BrowserChrome: View {
 
     private var topChrome: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 addressCapsule
+                    .frame(maxWidth: .infinity)
+                agentChromeButton
+                Button {
+                    model.showGoogleAccount = true
+                } label: {
+                    GoogleAvatarView(account: model.googleAccount, size: 30)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(model.googleAccount.isSignedIn ? model.googleAccount.statusTitle : "谷歌账号")
             }
             .padding(.horizontal, 12)
             .padding(.top, 8)
@@ -136,6 +151,20 @@ struct BrowserChrome: View {
                 .frame(height: 2)
         }
         .background(.bar)
+    }
+
+    private var agentChromeButton: some View {
+        Button {
+            model.showAgent = true
+        } label: {
+            Image(systemName: "sparkles")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 30, height: 30)
+                .background(Color(.secondarySystemBackground), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("智能体")
     }
 
     private var addressCapsule: some View {
@@ -299,10 +328,6 @@ struct BrowserChrome: View {
                     .padding(.vertical, 10)
             }
             Menu {
-                Button { model.showGoogleAccount = true } label: {
-                    Label(model.googleAccount.isSignedIn ? model.googleAccount.statusTitle : "谷歌账号", systemImage: "person.crop.circle")
-                }
-                Divider()
                 Button { model.newTab() } label: { Label("新标签页", systemImage: "plus") }
                 Button { model.newTab(incognito: true) } label: { Label("新无痕标签页", systemImage: "eyeglasses") }
                 if model.canReopenClosedTab {
@@ -491,6 +516,8 @@ struct BrowserChrome: View {
                 model.googleAccount.adoptIdentityHint(email)
                 model.googleAccount.adoptAvatarDataURL(avatarDataURL)
             }
+        case .pageContext(let title, let url, let text):
+            model.fulfillPageContext(title: title, url: url, text: text)
         }
     }
 }
@@ -546,8 +573,19 @@ struct StartPageView: View {
             backgroundLayer
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 22) {
-                    HStack {
+                    HStack(spacing: 10) {
                         Spacer()
+                        Button {
+                            model.showAgent = true
+                        } label: {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(primaryText)
+                                .frame(width: 34, height: 34)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("智能体")
                         Button {
                             model.showGoogleAccount = true
                         } label: {
@@ -890,6 +928,195 @@ struct GoogleAccountSheet: View {
             }
         }
         .preferredColorScheme(model.preferredColorScheme)
+    }
+}
+
+
+struct AgentChatSheet: View {
+    @EnvironmentObject private var model: BrowserModel
+    @EnvironmentObject private var agent: AgentStore
+    @EnvironmentObject private var prefs: PreferencesStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft = ""
+    @FocusState private var inputFocused: Bool
+    @State private var pageContext = AgentPageContext(title: "", url: nil, text: "")
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 12) {
+                            contextBanner
+                            if agent.messages.isEmpty {
+                                Text("可以问当前网页的内容，也可以让我搜索或打开网址。")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.top, 8)
+                            }
+                            ForEach(agent.messages) { message in
+                                AgentBubble(message: message)
+                                    .id(message.id)
+                            }
+                            if agent.isBusy {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                    Text("思考中…")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .id("busy")
+                            }
+                        }
+                        .padding(16)
+                    }
+                    .onChange(of: agent.messages.count) { _, _ in
+                        if let last = agent.messages.last?.id {
+                            withAnimation { proxy.scrollTo(last, anchor: .bottom) }
+                        }
+                    }
+                    .onChange(of: agent.isBusy) { _, busy in
+                        if busy {
+                            withAnimation { proxy.scrollTo("busy", anchor: .bottom) }
+                        }
+                    }
+                }
+
+                Divider()
+                inputBar
+            }
+            .navigationTitle("智能体")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("完成") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("清空对话", role: .destructive) {
+                            agent.clearConversation()
+                        }
+                        Button("打开设置") {
+                            dismiss()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                model.showSettings = true
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                }
+            }
+        }
+        .preferredColorScheme(model.preferredColorScheme)
+        .task {
+            pageContext = await model.requestPageContext()
+        }
+    }
+
+    private var contextBanner: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("当前页面")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(pageContext.title.isEmpty ? (model.activeTab.isStartPage ? "新标签页" : "网页") : pageContext.title)
+                .font(.subheadline.weight(.medium))
+                .lineLimit(2)
+            if let url = pageContext.url {
+                Text(url.absoluteString)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            if !agent.isConfigured {
+                Text("尚未配置接口。到设置 → 智能体填写地址、密钥和模型名。")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    .padding(.top, 4)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var inputBar: some View {
+        HStack(alignment: .bottom, spacing: 10) {
+            TextField("问智能体…", text: $draft, axis: .vertical)
+                .lineLimit(1...5)
+                .textInputAutocapitalization(.sentences)
+                .focused($inputFocused)
+                .padding(10)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .disabled(agent.isBusy)
+
+            Button {
+                send()
+            } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 30))
+                    .symbolRenderingMode(.hierarchical)
+            }
+            .disabled(agent.isBusy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(.bar)
+    }
+
+    private func send() {
+        let text = draft
+        draft = ""
+        inputFocused = false
+        Task {
+            if pageContext.title.isEmpty && pageContext.text.isEmpty {
+                pageContext = await model.requestPageContext()
+            }
+            await agent.send(
+                userText: text,
+                page: pageContext,
+                proxySpec: model.activeProxySpec,
+                proxyExpected: model.proxyExpected,
+                perform: { action in
+                    await model.performAgentAction(action)
+                }
+            )
+        }
+    }
+}
+
+private struct AgentBubble: View {
+    let message: AgentChatMessage
+
+    var body: some View {
+        HStack {
+            if message.role == .user { Spacer(minLength: 36) }
+            Text(message.text)
+                .font(.body)
+                .foregroundStyle(foreground)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .frame(maxWidth: 320, alignment: message.role == .user ? .trailing : .leading)
+            if message.role != .user { Spacer(minLength: 36) }
+        }
+    }
+
+    private var background: Color {
+        switch message.role {
+        case .user: return Color.accentColor
+        case .assistant: return Color(.secondarySystemBackground)
+        case .systemNote: return Color.orange.opacity(0.15)
+        }
+    }
+
+    private var foreground: Color {
+        switch message.role {
+        case .user: return .white
+        case .assistant: return .primary
+        case .systemNote: return .primary
+        }
     }
 }
 

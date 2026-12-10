@@ -328,7 +328,7 @@ struct SettingsSheet: View {
     @State private var clearCache = true
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.0"
     }
 
     var body: some View {
@@ -404,6 +404,25 @@ struct SettingsSheet: View {
                     Text("搜索引擎")
                 } footer: {
                     Text("可添加自定义搜索引擎。Logo 优先用该站点自己的图标；也可以从相册替换。图标只保存在本机。")
+                }
+
+                Section {
+                    NavigationLink {
+                        AgentSettingsView()
+                            .environmentObject(model.agent)
+                    } label: {
+                        HStack {
+                            Text("智能体")
+                            Spacer()
+                            Text(model.agent.statusLine)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                } header: {
+                    Text("智能体")
+                } footer: {
+                    Text("填写你自己的 OpenAI 兼容接口。密钥只保存在本机钥匙串。请求走当前线路；代理未就绪时不会直连。页面正文只会发给你自己填的接口。")
                 }
 
                 Section {
@@ -957,5 +976,76 @@ struct SearchEngineSettingsView: View {
             }
         }
         .presentationDetents([.medium])
+    }
+}
+
+
+struct AgentSettingsView: View {
+    @EnvironmentObject private var agent: AgentStore
+    @State private var apiKeyDraft = ""
+    @State private var saveMessage: String?
+    @State private var revealKey = false
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("接口地址", text: $agent.baseURL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                TextField("模型名", text: $agent.modelName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if revealKey {
+                    TextField("API 密钥", text: $apiKeyDraft)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } else {
+                    SecureField(agent.hasAPIKey ? "API 密钥（已保存，输入新值可替换）" : "API 密钥", text: $apiKeyDraft)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                Toggle("显示密钥", isOn: $revealKey)
+                Button("保存密钥") {
+                    do {
+                        try agent.setAPIKey(apiKeyDraft)
+                        apiKeyDraft = ""
+                        saveMessage = agent.hasAPIKey ? "密钥已保存到钥匙串" : "已清除密钥"
+                    } catch {
+                        saveMessage = error.localizedDescription
+                    }
+                }
+                if agent.hasAPIKey {
+                    Button("清除密钥", role: .destructive) {
+                        try? agent.setAPIKey("")
+                        apiKeyDraft = ""
+                        saveMessage = "已清除密钥"
+                    }
+                }
+                if let saveMessage {
+                    Text(saveMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("OpenAI 兼容接口")
+            } footer: {
+                Text("地址可填 https://api.openai.com/v1 或完整的 …/chat/completions。密钥不会写入普通设置，只进本机钥匙串。澜浏览器不内置任何第三方密钥。")
+            }
+
+            Section("状态") {
+                LabeledContent("配置") {
+                    Text(agent.isConfigured ? "可用" : "未完成")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("智能体")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if apiKeyDraft.isEmpty {
+                apiKeyDraft = ""
+            }
+        }
     }
 }

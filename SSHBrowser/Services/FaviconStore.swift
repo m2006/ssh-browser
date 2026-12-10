@@ -17,11 +17,31 @@ final class FaviconStore: ObservableObject {
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         folder = base.appendingPathComponent("Favicons", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        purgeBrandedHostCaches()
+    }
+
+    /// Drop auto-fetched favicons for hosts that ship a built-in brand mark.
+    private func purgeBrandedHostCaches() {
+        for host in BrandLogo.brandedHosts {
+            let key = Self.normalizeHost(host)
+            try? FileManager.default.removeItem(at: fileURL(for: key))
+            memory[key] = nil
+        }
+        // Also clear common aliases that normalize differently before www strip edge cases.
+        for alias in ["www.bing.com", "bing.com", "cn.bing.com"] {
+            let key = Self.normalizeHost(alias)
+            try? FileManager.default.removeItem(at: fileURL(for: key))
+            memory[key] = nil
+        }
     }
 
     func image(forHost host: String) -> UIImage? {
         let key = Self.normalizeHost(host)
         guard !key.isEmpty else { return nil }
+        // Built-in brand marks always beat a cached site favicon (Bing's favicon is a magnifier).
+        if let brand = BrandLogo.image(forHost: key) {
+            return brand
+        }
         if let cached = memory[key] { return cached }
         let url = fileURL(for: key)
         guard FileManager.default.fileExists(atPath: url.path),

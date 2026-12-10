@@ -80,6 +80,7 @@ enum BrowserCommand: Equatable {
     case setDesktopMode(Bool)
     case takeSnapshot
     case probeGoogleIdentity
+    case extractPageContext
 }
 
 /// Progress lives outside `tabs` so KVO progress does not refresh the WKWebView tree.
@@ -132,6 +133,7 @@ final class BrowserModel: ObservableObject {
     @Published var showSettings = false
     @Published var showFind = false
     @Published var showGoogleAccount = false
+    @Published var showAgent = false
     @Published var shareURL: URL?
     @Published var banner: String?
     @Published var bannerGood = true
@@ -148,7 +150,9 @@ final class BrowserModel: ObservableObject {
     let progress: ProgressStore
     let googleAccount: GoogleAccountStore
     let favicons: FaviconStore
+    let agent: AgentStore
     private let avatarProbe = GoogleAvatarProbe()
+    private var pageContextContinuation: CheckedContinuation<AgentPageContext, Never>?
 
     private var bannerTask: Task<Void, Never>?
 
@@ -163,6 +167,7 @@ final class BrowserModel: ObservableObject {
         self.progress = ProgressStore()
         self.googleAccount = GoogleAccountStore()
         self.favicons = FaviconStore()
+        self.agent = AgentStore()
         let first = BrowserTab.startPage()
         tabs = [first]
         activeTabID = first.id
@@ -347,6 +352,53 @@ final class BrowserModel: ObservableObject {
             openURL(GoogleAccountStore.gmailURL, inNewTab: true, incognito: false)
         }
         flash("正在打开 Gmail（走当前线路）", good: true)
+    }
+
+
+    func requestPageContext() async -> AgentPageContext {
+        if activeTab.isStartPage {
+            return AgentPageContext(title: activeTab.title, url: nil, text: "")
+        }
+        return await withCheckedContinuation { (cont: CheckedContinuation<AgentPageContext, Never>) in
+            pageContextContinuation?.resume(returning: AgentPageContext(
+                title: activeTab.title,
+                url: activeTab.isStartPage ? nil : activeTab.url,
+                text: ""
+            ))
+            pageContextContinuation = cont
+            issue(.extractPageContext)
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 3_500_000_000)
+                if let pending = self.pageContextContinuation {
+                    self.pageContextContinuation = nil
+                    pending.resume(returning: AgentPageContext(
+                        title: self.activeTab.title,
+                        url: self.activeTab.isStartPage ? nil : self.activeTab.url,
+                        text: ""
+                    ))
+                }
+            }
+        }
+    }
+
+    func fulfillPageContext(title: String, url: URL?, text: String) {
+        guard let cont = pageContextContinuation else { return }
+        pageContextContinuation = nil
+        cont.resume(returning: AgentPageContext(title: title, url: url, text: text))
+    }
+
+    func performAgentAction(_ action: AgentAction) async -> String {
+        switch action {
+        case .openURL(let url):
+            openURL(url, inNewTab: false)
+            return "已在当前标签打开 \(url.absoluteString)"
+        case .search(let query):
+            openAddress(query)
+            return "已用当前搜索引擎搜索「\(query)」"
+        case .newTab:
+            newTab()
+            return "已新建标签页"
+        }
     }
 
     func refreshGoogleAvatarIfNeeded() {

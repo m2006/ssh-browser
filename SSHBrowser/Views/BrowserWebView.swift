@@ -150,6 +150,7 @@ struct BrowserWebView: UIViewRepresentable {
         case snapshot(Data)
         case openURL(URL, newTab: Bool)
         case googleIdentity(email: String?, avatarDataURL: String?)
+        case pageContext(title: String, url: URL?, text: String)
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
@@ -291,6 +292,8 @@ struct BrowserWebView: UIViewRepresentable {
                 captureSnapshot(webView)
             case .probeGoogleIdentity:
                 Task { await probeGoogleIdentity(webView) }
+            case .extractPageContext:
+                Task { await extractPageContext(webView) }
             }
         }
 
@@ -340,6 +343,37 @@ struct BrowserWebView: UIViewRepresentable {
                 """
             }
             _ = try? await webView.evaluateJavaScript(js)
+        }
+
+
+        private func extractPageContext(_ webView: WKWebView) async {
+            let js = """
+            (function(){
+              try {
+                const title = document.title || '';
+                const url = location.href || '';
+                let text = '';
+                const root = document.body || document.documentElement;
+                if (root) {
+                  text = root.innerText || root.textContent || '';
+                }
+                text = String(text).replace(/\u00a0/g, ' ');
+                if (text.length > 14000) text = text.slice(0, 14000);
+                return { title: title, url: url, text: text };
+              } catch (e) {
+                return { title: document.title || '', url: location.href || '', text: '' };
+              }
+            })();
+            """
+            var title = webView.title ?? ""
+            var url = webView.url
+            var text = ""
+            if let raw = try? await webView.evaluateJavaScript(js) as? [String: Any] {
+                if let t = raw["title"] as? String, !t.isEmpty { title = t }
+                if let u = raw["url"] as? String, let parsed = URL(string: u) { url = parsed }
+                if let body = raw["text"] as? String { text = body }
+            }
+            emit(.pageContext(title: title, url: url, text: text))
         }
 
         private func probeGoogleIdentity(_ webView: WKWebView) async {
