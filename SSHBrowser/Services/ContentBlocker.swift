@@ -99,6 +99,7 @@ final class ContentBlocker: ObservableObject {
 
     // MARK: - 规则编译
 
+    @MainActor
     private func compile(identifier: String, rules: String) async -> WKContentRuleList? {
         guard let ruleStore else { return nil }
         if let cached = await lookup(identifier) { return cached }
@@ -118,10 +119,11 @@ final class ContentBlocker: ObservableObject {
         }
     }
 
+    @MainActor
     private func lookup(_ identifier: String) async -> WKContentRuleList? {
         guard let ruleStore else { return nil }
         return await withCheckedContinuation { continuation in
-            ruleStore.lookupContentRuleList(withIdentifier: identifier) { list, _ in
+            ruleStore.lookUpContentRuleList(forIdentifier: identifier) { list, _ in
                 continuation.resume(returning: list)
             }
         }
