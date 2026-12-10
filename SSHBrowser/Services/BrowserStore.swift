@@ -55,9 +55,9 @@ struct SearchEngineItem: Identifiable, Codable, Equatable, Hashable {
     }
 
     func searchURL(for query: String) -> URL {
-        // 不能直接用 .urlQueryAllowed：它允许 & = + #，会把「C++」「a&b」这类关键词截断。
+        // 不能直接用 .urlQueryAllowed：它允许 & = + # %，会把「C++」「a&b」「100%」这类关键词截断。
         var allowed = CharacterSet.urlQueryAllowed
-        allowed.remove(charactersIn: "&=+#")
+        allowed.remove(charactersIn: "&=+#%")
         let q = query.addingPercentEncoding(withAllowedCharacters: allowed) ?? query
         var filled = template
         if filled.contains("{searchTerms}") {
@@ -68,7 +68,8 @@ struct SearchEngineItem: Identifiable, Codable, Equatable, Hashable {
         if let url = URL(string: filled), url.scheme == "http" || url.scheme == "https" {
             return url
         }
-        return URL(string: "https://www.bing.com/search?q=\(q)")!
+        return URL(string: "https://www.bing.com/search?q=\(q)")
+            ?? URL(string: "https://www.bing.com")!
     }
 
     static let builtins: [SearchEngineItem] = [
