@@ -30,8 +30,9 @@ select_xcode_26() {
 
 select_xcode_26
 echo "=== xcodebuild -version ==="
-xcodebuild -version
-VERSION_LINE="$(xcodebuild -version | head -n 1)"
+xcodebuild -version > /tmp/xcode-version.txt
+cat /tmp/xcode-version.txt
+VERSION_LINE="$(head -n 1 /tmp/xcode-version.txt)"
 case "$VERSION_LINE" in
   Xcode\ 26*|Xcode\ 27*) ;;
   *) echo "Expected Xcode 26+, got: $VERSION_LINE" >&2; exit 1 ;;

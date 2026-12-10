@@ -33,8 +33,9 @@ jobs:
             exit 1
           fi
           xcode-select -p
-          xcodebuild -version
-          xcodebuild -version | head -n 1 | grep -E 'Xcode 2[6-9]'
+          xcodebuild -version > /tmp/xcode-version.txt
+          cat /tmp/xcode-version.txt
+          head -n 1 /tmp/xcode-version.txt | grep -E 'Xcode 2[6-9]'
       - name: Package unsigned IPA
         run: bash scripts/package-unsigned-ipa.sh
       - uses: actions/upload-artifact@v4
@@ -46,7 +47,7 @@ jobs:
 
   unsigned-ipa-intel:
     needs: unsigned-ipa
-    if: always() && needs.unsigned-ipa.result == 'cancelled'
+    if: always() && (needs.unsigned-ipa.result == 'cancelled' || needs.unsigned-ipa.result == 'failure')
     runs-on: macos-15-intel
     timeout-minutes: 50
     steps:
@@ -70,8 +71,9 @@ jobs:
             exit 1
           fi
           xcode-select -p
-          xcodebuild -version
-          xcodebuild -version | head -n 1 | grep -E 'Xcode 2[6-9]'
+          xcodebuild -version > /tmp/xcode-version.txt
+          cat /tmp/xcode-version.txt
+          head -n 1 /tmp/xcode-version.txt | grep -E 'Xcode 2[6-9]'
       - name: Package unsigned IPA
         run: bash scripts/package-unsigned-ipa.sh
       - uses: actions/upload-artifact@v4
