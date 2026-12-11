@@ -82,6 +82,10 @@ Xcode 里直接打开 `SSHBrowser.xcodeproj` 也可以；新增 Swift 文件放�
 
 CI 会跑未签名 IPA 构建；编译不通过不会合并。
 
+## 许可证
+
+提交 PR 即表示你同意以本仓库的 [Apache License 2.0](LICENSE) 授权你的贡献。
+
 ## 安全问题
 
 不要开公开 issue，按 [SECURITY.md](SECURITY.md) 私下报告。

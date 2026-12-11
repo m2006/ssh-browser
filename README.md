@@ -1,6 +1,7 @@
 # 澜览（Lan Browser）
 
 [![Unsigned IPA](https://github.com/m2006/ssh-browser/actions/workflows/unsigned-ipa.yml/badge.svg)](https://github.com/m2006/ssh-browser/actions/workflows/unsigned-ipa.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 一个运行在 iPhone 上的独立浏览器：**应用内代理**（SSH / HTTP CONNECT / SOCKS5 / 按域名智能分流）＋ **可扩展的网页增强**（用户脚本 / CSS / 内容拦截 / 扩展内容脚本）。
 
@@ -236,7 +237,9 @@ iOS 不允许普通 App 修改全局网络。澜览只在 WKWebView 的 `proxyCo
 
 ## 许可证
 
-目前仓库尚未声明开源许可证。在补充许可证之前，默认保留所有权利；如果你希望在其它项目中使用其中代码，请先开 issue 联系作者。
+以 [Apache License 2.0](LICENSE) 授权，版权归 © 2026 m2006。
+
+你可以自由使用、修改和分发，包括商业用途；分发时需要保留版权声明和许可证副本，修改过的文件需注明。第三方依赖的授权见 [NOTICE](NOTICE)。
 
 ## 更新记录
 

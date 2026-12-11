@@ -25,6 +25,7 @@
 ### 其他
 
 - 版本号升级到 1.5.1（7）
+- 仓库采用 Apache License 2.0
 - CI：同一分支新提交会取消旧构建；Intel 兜底只在主 job 因运行器容量被取消时触发
 - 新增 `docs/PROXY.md`、`docs/ARCHITECTURE.md`、`SECURITY.md`、`CONTRIBUTING.md` 和 issue / PR 模板
 
