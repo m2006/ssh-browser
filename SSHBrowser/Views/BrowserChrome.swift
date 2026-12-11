@@ -12,10 +12,7 @@ struct BrowserChrome: View {
         ZStack {
             webStack
             if !model.proxyReady && !model.activeTab.isStartPage {
-                statusOverlay(
-                    title: "代理还没有就绪",
-                    message: model.routes.blockedReason
-                )
+                proxyNotReadyOverlay
             } else if case .failed(let message) = model.activeTab.phase, !model.activeTab.isStartPage {
                 statusOverlay(title: "网页没有打开", message: message, retry: true)
             }
@@ -110,6 +107,7 @@ struct BrowserChrome: View {
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             Task {
+                await model.routes.resumeIfNeeded()
                 if model.prefs.autoConnectSSH {
                     await model.routes.autoConnectIfNeeded()
                 }
@@ -462,6 +460,41 @@ struct BrowserChrome: View {
             addressDraft = AddressBar.displayHost(for: model.activeTab.url)
             // Show host when idle; full URL when focused (handled in onChange).
         }
+    }
+
+    private var proxyNotReadyOverlay: some View {
+        VStack(spacing: 12) {
+            Text(model.routes.isConnecting ? "正在连接代理…" : "代理还没有就绪")
+                .font(.headline)
+            Text(model.routes.blockedReason)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Text(model.routes.status)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            HStack(spacing: 10) {
+                if model.routes.mode == .ssh
+                    || (model.routes.mode == .smart && model.routes.smartUpstreamKind == .ssh) {
+                    Button {
+                        Task { await model.routes.retryNow() }
+                    } label: {
+                        Label(model.routes.isConnecting ? "连接中…" : "重新连接", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.routes.isConnecting)
+                }
+                Button("打开代理设置") {
+                    model.showSettings = true
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: 340)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding()
     }
 
     private func statusOverlay(title: String, message: String, retry: Bool = false) -> some View {
