@@ -4,6 +4,8 @@
 
 一个运行在 iPhone 上的独立浏览器：**应用内代理**（SSH / HTTP CONNECT / SOCKS5 / 按域名智能分流）＋ **可扩展的网页增强**（用户脚本 / CSS / 内容拦截 / 扩展内容脚本）。
 
+> **English** — Lan Browser is a standalone iPhone browser with an in-app proxy (SSH / HTTP CONNECT / SOCKS5 / domain-based smart routing) and page enhancements (userscripts, CSS, content blockers, ad blocking). It is **not** a system VPN, does not ship any servers or subscriptions, and only proxies its own web traffic. iOS 17+, built with Xcode 26.
+
 > **不是系统 VPN，不是 Google Chrome，也不是任意门。**
 > 只代理「澜览」自己的网页流量；不接管其它 App，不修改系统网络设置。
 > 仓库里没有任何服务器、节点或订阅，请只连接**你自己的**服务器。
@@ -64,7 +66,7 @@
 
 - 代理未就绪时**不会偷偷直连**（fail-closed）
 - SSH 主机密钥采用 TOFU：首次记录 SHA-256 指纹，之后必须一致
-- SSH 掉线会自动清理死端口，并按 1s → 30s 退避自动重连
+- SSH 掉线会自动清理死端口，并按 1s → 30s 退避自动重连（可在设置里关闭）
 - 连接本地转发使用 `TCP_NODELAY`、keepalive 和连接超时，减少首屏慢和假死
 
 详见 [docs/PROXY.md](docs/PROXY.md)。
@@ -212,7 +214,7 @@ docs/
 
 iOS 不允许普通 App 修改全局网络。澜览只在 WKWebView 的 `proxyConfigurations` 里配置代理，所以只影响自己的网页。要做全局代理，需要 Network Extension + VPN 配置，那是另一个工程。
 
-更多排障见 [docs/PROXY.md](docs/PROXY.md#排障)。
+更多排障见 [docs/PROXY.md](docs/PROXY.md#5-排障)。
 
 ## 参与贡献
 

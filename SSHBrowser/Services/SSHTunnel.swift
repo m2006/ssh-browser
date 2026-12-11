@@ -108,6 +108,10 @@ final class RouteCenter: ObservableObject {
     @Published var status = "未连接"
     @Published private(set) var socksPort: UInt16?
     @Published private(set) var isConnecting = false
+    /// SSH 掉线后是否自动重连。
+    @Published var autoReconnect: Bool {
+        didSet { defaults.set(autoReconnect, forKey: "lan.browser.route.autoReconnect") }
+    }
     /// 已记录的主机指纹（首次连接后写入）。
     @Published private(set) var hostKeyFingerprint: String?
 
@@ -126,6 +130,11 @@ final class RouteCenter: ObservableObject {
     init(gate: RouteGate = RouteGate()) {
         self.gate = gate
         mode = RouteMode(rawValue: UserDefaults.standard.string(forKey: "lan.browser.route.mode") ?? "") ?? .ssh
+        if UserDefaults.standard.object(forKey: "lan.browser.route.autoReconnect") == nil {
+            autoReconnect = true
+        } else {
+            autoReconnect = UserDefaults.standard.bool(forKey: "lan.browser.route.autoReconnect")
+        }
         host = UserDefaults.standard.string(forKey: "lan.browser.ssh.host") ?? ""
         portText = UserDefaults.standard.string(forKey: "lan.browser.ssh.port") ?? "22"
         username = UserDefaults.standard.string(forKey: "lan.browser.ssh.user") ?? ""
@@ -162,7 +171,8 @@ final class RouteCenter: ObservableObject {
         // SSH 掉线后立刻清掉死端口，并自动尝试恢复。
         tunnel.setOnUnexpectedDisconnect { [weak self] in
             Task { @MainActor [weak self] in
-                self?.handleTunnelDrop()
+                guard let self else { return }
+                self.handleTunnelDrop()
             }
         }
     }
@@ -366,14 +376,18 @@ final class RouteCenter: ObservableObject {
         guard socksPort != nil else { return }
         stopHealthMonitor()
         socksPort = nil
-        status = "连接已断开，正在重连…"
         apply()
+        guard autoReconnect else {
+            status = "连接已断开（自动重连已关闭）"
+            return
+        }
+        status = "连接已断开，正在重连…"
         scheduleReconnectIfNeeded()
     }
 
     private func scheduleReconnectIfNeeded() {
         reconnectTask?.cancel()
-        guard modeWantsSSH, !suppressAutoConnect else { return }
+        guard autoReconnect, modeWantsSSH, !suppressAutoConnect else { return }
         guard reconnectAttempt < 6 else {
             status = "自动重连失败，请检查代理设置后手动连接"
             return
@@ -383,8 +397,8 @@ final class RouteCenter: ObservableObject {
         reconnectAttempt += 1
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            await self?.runScheduledReconnect()
+            guard !Task.isCancelled, let self else { return }
+            await self.runScheduledReconnect()
         }
     }
 
@@ -729,7 +743,7 @@ final class SSHTunnel: @unchecked Sendable {
                 self.connections.removeAll()
                 self.client = nil
                 self.lock.unlock()
-                ssh.onDisconnect {}
+                ssh.onDisconnect(perform: {})
                 open.forEach { $0.cancel() }
             } else {
                 self.lock.unlock()
@@ -763,7 +777,7 @@ final class SSHTunnel: @unchecked Sendable {
         lock.unlock()
         open.forEach { $0.cancel() }
         // 清掉回调，避免旧连接继续触发「意外断开」或形成闭包自引用。
-        ssh?.onDisconnect {}
+        ssh?.onDisconnect(perform: {})
         Task { try? await ssh?.close() }
     }
 
