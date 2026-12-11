@@ -320,7 +320,7 @@ struct SettingsSheet: View {
     @EnvironmentObject private var model: BrowserModel
     @EnvironmentObject private var routes: RouteCenter
     @EnvironmentObject private var prefs: PreferencesStore
-    @EnvironmentObject private var startPage: StartPageStore
+    @EnvironmentObject private var blocker: ContentBlocker
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClear = false
     @State private var clearHistory = true
@@ -334,182 +334,12 @@ struct SettingsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    HStack(spacing: 12) {
-                        GoogleAvatarView(account: model.googleAccount, size: 40)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(model.googleAccount.statusTitle)
-                            Text("网页登录 · 非 Chrome 同步")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button(model.googleAccount.isSignedIn ? "管理" : "登录") {
-                            dismiss()
-                            model.openGoogleSignIn()
-                        }
-                    }
-                    if model.googleAccount.isSignedIn {
-                        Button("退出此浏览器的谷歌登录", role: .destructive) {
-                            Task {
-                                await model.googleAccount.signOutWebSession()
-                                model.flash("已退出谷歌网页登录", good: true)
-                            }
-                        }
-                    }
-                } header: {
-                    Text("谷歌账号")
-                } footer: {
-                    Text("在应用内打开 Google 登录页。不会收集谷歌密码，也不能同步官方 Chrome 的书签与密码。")
-                }
-
-                Section {
-                    NavigationLink {
-                        ProxySettingsView()
-                            .environmentObject(model)
-                    } label: {
-                        HStack {
-                            Text("代理")
-                            Spacer()
-                            Text(routes.modeSummary)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    LabeledContent("状态") {
-                        Text(routes.status)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.trailing)
-                    }
-                } header: {
-                    Text("网络")
-                } footer: {
-                    Text("应用内代理，不是系统 VPN。选了代理但还没就绪时，不会偷偷直连目标网站。")
-                }
-
-                Section {
-                    NavigationLink {
-                        SearchEngineSettingsView()
-                            .environmentObject(model)
-                            .environmentObject(prefs)
-                            .environmentObject(model.favicons)
-                    } label: {
-                        HStack {
-                            Text("搜索引擎")
-                            Spacer()
-                            Text(prefs.searchEngine.title)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                } header: {
-                    Text("搜索引擎")
-                } footer: {
-                    Text("可添加自定义搜索引擎。Logo 优先用该站点自己的图标；也可以从相册替换。图标只保存在本机。")
-                }
-
-                Section {
-                    NavigationLink {
-                        AgentSettingsView()
-                            .environmentObject(model.agent)
-                    } label: {
-                        HStack {
-                            Text("智能体")
-                            Spacer()
-                            Text(model.agent.statusLine)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                } header: {
-                    Text("智能体")
-                } footer: {
-                    Text("填写你自己的 OpenAI 兼容接口。密钥只保存在本机钥匙串。请求走当前线路；代理未就绪时不会直连。页面正文只会发给你自己填的接口。")
-                }
-
-                Section {
-                    NavigationLink {
-                        PluginSettingsView()
-                            .environmentObject(model.plugins)
-                    } label: {
-                        HStack {
-                            Text("插件")
-                            Spacer()
-                            Text(model.plugins.plugins.isEmpty ? "未安装" : "\(model.plugins.enabledCount)/\(model.plugins.plugins.count) 启用")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                } header: {
-                    Text("插件")
-                } footer: {
-                    Text("可导入用户脚本、CSS、拦截规则，以及 Chrome/Edge 扩展包的 content_scripts。后台脚本、弹窗和 chrome.* API 不可用。")
-                }
-
-
-                Section {
-                    NavigationLink {
-                        StartPageSettingsView()
-                            .environmentObject(model)
-                    } label: {
-                        Text("新标签页主题")
-                    }
-                    Picker("新标签页", selection: Binding(get: { prefs.newTabMode }, set: { prefs.newTabMode = $0 })) {
-                        ForEach(NewTabMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    if prefs.newTabMode == .homepage {
-                        TextField("主页网址", text: Binding(get: { prefs.homepage }, set: { prefs.homepage = $0 }))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                    }
-                } header: {
-                    Text("新标签页 / 主页")
-                }
-
-                Section {
-                    Picker("外观", selection: Binding(get: { prefs.appearance }, set: { prefs.appearance = $0 })) {
-                        ForEach(AppearanceMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-
-                    Picker("网页深色", selection: Binding(get: { prefs.webDarkMode }, set: { prefs.webDarkMode = $0 })) {
-                        ForEach(WebDarkMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    Text(prefs.webDarkMode.detail)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-
-                    Toggle("强制深色（不支持深色的网站）", isOn: Binding(get: { prefs.forceWebDark }, set: { prefs.forceWebDark = $0 }))
-                } header: {
-                    Text("外观")
-                } footer: {
-                    Text("网页深色优先让站点自己的 prefers-color-scheme 生效。强制深色只在本机改样式，不会把页面发给第三方；图片和视频会尽量还原，复杂页面仍可能不完美。")
-                }
-
-                Section {
-                    Toggle("历史记录", isOn: $clearHistory)
-                    Toggle("Cookie 与网站数据", isOn: $clearCookies)
-                    Toggle("缓存", isOn: $clearCache)
-                    Button("清除浏览数据…", role: .destructive) {
-                        confirmClear = true
-                    }
-                    .disabled(!clearHistory && !clearCookies && !clearCache)
-                } header: {
-                    Text("隐私")
-                } footer: {
-                    Text("可分开勾选要清除的内容。")
-                }
-
-                Section("关于") {
-                    LabeledContent("版本", value: appVersion)
-                    Text("澜览是带应用内代理的完整浏览器，不是系统 VPN，也不是 Google 官方 Chrome。网页翻译用本机翻译，不会把页面发给第三方翻译网站。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
+                accountSection
+                networkSection
+                privacySection
+                browsingSection
+                agentSection
+                aboutSection
             }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
@@ -528,6 +358,227 @@ struct SettingsSheet: View {
         .preferredColorScheme(model.preferredColorScheme)
     }
 
+    // MARK: - 账号
+
+    private var accountSection: some View {
+        Section {
+            HStack(spacing: 12) {
+                GoogleAvatarView(account: model.googleAccount, size: 40)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(model.googleAccount.statusTitle)
+                    Text("网页登录 · 非 Chrome 同步")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(model.googleAccount.isSignedIn ? "管理" : "登录") {
+                    dismiss()
+                    model.openGoogleSignIn()
+                }
+            }
+            if model.googleAccount.isSignedIn {
+                Button("退出此浏览器的谷歌登录", role: .destructive) {
+                    Task {
+                        await model.googleAccount.signOutWebSession()
+                        model.flash("已退出谷歌网页登录", good: true)
+                    }
+                }
+            }
+        } header: {
+            Text("账号")
+        } footer: {
+            Text("只保存网页登录状态，不收集谷歌密码，也不会上传账号信息。")
+        }
+    }
+
+    // MARK: - 网络
+
+    private var networkSection: some View {
+        Section {
+            NavigationLink {
+                ProxySettingsView()
+                    .environmentObject(model)
+            } label: {
+                HStack {
+                    Label("代理", systemImage: "network")
+                    Spacer()
+                    Text(routes.modeSummary).foregroundStyle(.secondary)
+                }
+            }
+
+            NavigationLink {
+                SecuritySettingsView()
+                    .environmentObject(model)
+                    .environmentObject(routes)
+                    .environmentObject(prefs)
+                    .environmentObject(blocker)
+            } label: {
+                HStack {
+                    Label("连接安全", systemImage: "lock.shield")
+                    Spacer()
+                    Text(prefs.blockInsecureHTTP ? "已拦截 HTTP" : "标准")
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            LabeledContent("状态") {
+                Text(routes.status)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+            }
+        } header: {
+            Text("网络")
+        } footer: {
+            Text("应用内代理，不是系统 VPN。选了代理但还没就绪时，不会偷偷直连目标网站。")
+        }
+    }
+
+    // MARK: - 隐私与安全
+
+    private var privacySection: some View {
+        Section {
+            Toggle(isOn: Binding(get: { blocker.blockAds }, set: { blocker.blockAds = $0 })) {
+                Label("一键拦截广告与追踪", systemImage: "shield.lefthalf.filled")
+            }
+
+            NavigationLink {
+                BlockingSettingsView()
+                    .environmentObject(blocker)
+                    .environmentObject(model.plugins)
+            } label: {
+                HStack {
+                    Text("拦截规则")
+                    Spacer()
+                    Text(blocker.summary).foregroundStyle(.secondary)
+                }
+            }
+
+            Toggle(isOn: Binding(get: { prefs.incognitoOnLaunch }, set: { prefs.incognitoOnLaunch = $0 })) {
+                Label("启动时进入无痕模式", systemImage: "eyeglasses")
+            }
+
+            Toggle("历史记录", isOn: $clearHistory)
+            Toggle("Cookie 与网站数据", isOn: $clearCookies)
+            Toggle("缓存", isOn: $clearCache)
+            Button("清除浏览数据…", role: .destructive) {
+                confirmClear = true
+            }
+            .disabled(!clearHistory && !clearCookies && !clearCache)
+        } header: {
+            Text("隐私与安全")
+        } footer: {
+            Text("广告拦截规则完全在本机编译运行，不联网、不上报。无痕标签页使用独立存储，关闭后不留记录。")
+        }
+    }
+
+    // MARK: - 浏览与外观
+
+    private var browsingSection: some View {
+        Section {
+            NavigationLink {
+                SearchEngineSettingsView()
+                    .environmentObject(model)
+                    .environmentObject(prefs)
+                    .environmentObject(model.favicons)
+            } label: {
+                HStack {
+                    Text("搜索引擎")
+                    Spacer()
+                    Text(prefs.searchEngine.title)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            NavigationLink {
+                StartPageSettingsView()
+                    .environmentObject(model)
+            } label: {
+                Text("新标签页主题")
+            }
+
+            Picker("新标签页", selection: Binding(get: { prefs.newTabMode }, set: { prefs.newTabMode = $0 })) {
+                ForEach(NewTabMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            if prefs.newTabMode == .homepage {
+                TextField("主页网址", text: Binding(get: { prefs.homepage }, set: { prefs.homepage = $0 }))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+            }
+
+            Picker("外观", selection: Binding(get: { prefs.appearance }, set: { prefs.appearance = $0 })) {
+                ForEach(AppearanceMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Picker("网页深色", selection: Binding(get: { prefs.webDarkMode }, set: { prefs.webDarkMode = $0 })) {
+                ForEach(WebDarkMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            Text(prefs.webDarkMode.detail)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            Toggle("强制深色（不支持深色的网站）", isOn: Binding(get: { prefs.forceWebDark }, set: { prefs.forceWebDark = $0 }))
+        } header: {
+            Text("浏览与外观")
+        } footer: {
+            Text("网页深色优先让站点自己的配色生效。强制深色只在本机改样式，不会把页面发给第三方。")
+        }
+    }
+
+    // MARK: - 智能体
+
+    private var agentSection: some View {
+        Section {
+            NavigationLink {
+                AgentSettingsView()
+                    .environmentObject(model.agent)
+            } label: {
+                HStack {
+                    Label("智能体", systemImage: "sparkles")
+                    Spacer()
+                    Text(model.agent.statusLine)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            NavigationLink {
+                PluginSettingsView()
+                    .environmentObject(model.plugins)
+            } label: {
+                HStack {
+                    Label("插件与扩展", systemImage: "puzzlepiece.extension")
+                    Spacer()
+                    Text(model.plugins.plugins.isEmpty ? "未安装" : "\(model.plugins.enabledCount)/\(model.plugins.plugins.count) 启用")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text("扩展能力")
+        } footer: {
+            Text("智能体使用你自己填写的接口，密钥只存在本机钥匙串。插件只运行页面内的 content_scripts，不能读取你的其他 App 数据。")
+        }
+    }
+
+    // MARK: - 关于
+
+    private var aboutSection: some View {
+        Section {
+            LabeledContent("版本", value: appVersion)
+            Text("澜览是带应用内代理的完整浏览器，不是系统 VPN，也不是 Google 官方 Chrome。网页翻译用本机翻译，不会把页面发给第三方翻译网站。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } header: {
+            Text("关于")
+        }
+    }
+
     private func clearSelected() async {
         if clearHistory {
             model.history.clear()
@@ -540,6 +591,116 @@ struct SettingsSheet: View {
             }
         }
         model.flash("已清除所选数据", good: true)
+    }
+}
+
+// MARK: - 连接安全
+
+struct SecuritySettingsView: View {
+    @EnvironmentObject private var model: BrowserModel
+    @EnvironmentObject private var routes: RouteCenter
+    @EnvironmentObject private var prefs: PreferencesStore
+    @EnvironmentObject private var blocker: ContentBlocker
+    @State private var confirmForget = false
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("HTTPS 优先", isOn: Binding(get: { blocker.httpsUpgrade }, set: { blocker.httpsUpgrade = $0 }))
+                Toggle("拦截明文 HTTP 页面", isOn: Binding(get: { prefs.blockInsecureHTTP }, set: { prefs.blockInsecureHTTP = $0 }))
+                Toggle("地址栏显示完整网址", isOn: Binding(get: { prefs.showFullAddress }, set: { prefs.showFullAddress = $0 }))
+            } header: {
+                Text("网页安全")
+            } footer: {
+                Text("HTTPS 优先会把能升级的 http 页面自动换成 https。拦截 HTTP 会直接阻止明文页面，避免在公共 Wi-Fi 下被窃听。")
+            }
+
+            Section {
+                if let fingerprint = routes.hostKeyFingerprint {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("已信任的主机指纹")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(fingerprint)
+                            .font(.system(.footnote, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                    Button("清除指纹", role: .destructive) {
+                        confirmForget = true
+                    }
+                } else {
+                    Text("还没有记录过 SSH 主机指纹。第一次连接时会自动记录。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("SSH 主机校验")
+            } footer: {
+                Text("首次连接会记录服务器指纹，之后每次连接都会比对。如果服务器密钥被换掉，连接会被拒绝，防止中间人冒充。")
+            }
+        }
+        .navigationTitle("连接安全")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("清除主机指纹？", isPresented: $confirmForget, titleVisibility: .visible) {
+            Button("清除", role: .destructive) {
+                routes.forgetHostKey()
+                model.flash("已清除主机指纹", good: true)
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+}
+
+// MARK: - 广告与追踪拦截
+
+struct BlockingSettingsView: View {
+    @EnvironmentObject private var blocker: ContentBlocker
+    @EnvironmentObject private var plugins: PluginStore
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(isOn: Binding(get: { blocker.blockAds }, set: { blocker.blockAds = $0 })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("广告与追踪拦截")
+                        Text("内置 \(ContentBlocker.adDomainCount) 个常见广告 / 统计域名")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Toggle("HTTPS 优先", isOn: Binding(get: { blocker.httpsUpgrade }, set: { blocker.httpsUpgrade = $0 }))
+            } footer: {
+                Text("开启后对新打开的页面生效。规则在本机编译，不上传任何浏览数据。")
+            }
+
+            Section {
+                NavigationLink {
+                    PluginSettingsView()
+                        .environmentObject(plugins)
+                } label: {
+                    HStack {
+                        Text("自定义拦截规则")
+                        Spacer()
+                        Text(plugins.plugins.isEmpty ? "未安装" : "\(plugins.plugins.count) 个插件")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("进阶")
+            } footer: {
+                Text("可导入 Safari 拦截规则 JSON 或简易广告规则列表，补充内置规则没覆盖的站点。")
+            }
+
+            if let error = blocker.lastError, !error.isEmpty {
+                Section {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+        .navigationTitle("广告与追踪拦截")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

@@ -3,6 +3,7 @@ import UIKit
 
 struct BrowserChrome: View {
     @EnvironmentObject private var model: BrowserModel
+    @EnvironmentObject private var prefs: PreferencesStore
     @Environment(\.scenePhase) private var scenePhase
     @State private var addressDraft = ""
     @FocusState private var addressFocused: Bool
@@ -67,6 +68,7 @@ struct BrowserChrome: View {
                 .environmentObject(model.startPage)
                 .environmentObject(model.favicons)
                 .environmentObject(model.plugins)
+                .environmentObject(model.blocker)
         }
         .sheet(isPresented: $model.showGoogleAccount) { GoogleAccountSheet().environmentObject(model) }
         .sheet(isPresented: $model.showAgent) {
@@ -258,9 +260,12 @@ struct BrowserChrome: View {
                             proxyExpected: model.proxyExpected,
                             desktopMode: tab.desktopMode,
                             isIncognito: tab.isIncognito,
-                            wantsWebDark: model.prefs.wantsWebDark(preferredScheme: model.preferredColorScheme),
-                            forceWebDark: model.prefs.forceWebDark,
+                            wantsWebDark: prefs.wantsWebDark(preferredScheme: model.preferredColorScheme),
+                            forceWebDark: prefs.forceWebDark,
                             pluginRevision: model.plugins.revision,
+                            blocker: model.blocker,
+                            blockerRevision: model.blocker.revision,
+                            blockInsecureHTTP: prefs.blockInsecureHTTP,
                             command: model.pendingCommand?.tabID == tab.id ? model.pendingCommand?.command : nil,
                             commandNonce: model.commandNonce,
                             onEvent: { event in handle(event, tabID: tab.id) }
@@ -492,7 +497,9 @@ struct BrowserChrome: View {
                 $0.isStartPage = false
                 if tabID == model.activeTabID && !model.isEditingAddress {
                     $0.addressText = url.absoluteString
-                    addressDraft = AddressBar.displayHost(for: url)
+                    addressDraft = prefs.showFullAddress
+                        ? url.absoluteString
+                        : AddressBar.displayHost(for: url)
                 } else {
                     $0.addressText = url.absoluteString
                 }

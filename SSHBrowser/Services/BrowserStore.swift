@@ -55,7 +55,10 @@ struct SearchEngineItem: Identifiable, Codable, Equatable, Hashable {
     }
 
     func searchURL(for query: String) -> URL {
-        let q = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+        // 不能直接用 .urlQueryAllowed：它允许 & = + # %，会把「C++」「a&b」「100%」这类关键词截断。
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+#%")
+        let q = query.addingPercentEncoding(withAllowedCharacters: allowed) ?? query
         var filled = template
         if filled.contains("{searchTerms}") {
             filled = filled.replacingOccurrences(of: "{searchTerms}", with: q)
@@ -65,7 +68,8 @@ struct SearchEngineItem: Identifiable, Codable, Equatable, Hashable {
         if let url = URL(string: filled), url.scheme == "http" || url.scheme == "https" {
             return url
         }
-        return URL(string: "https://www.bing.com/search?q=\(q)")!
+        return URL(string: "https://www.bing.com/search?q=\(q)")
+            ?? URL(string: "https://www.bing.com")!
     }
 
     static let builtins: [SearchEngineItem] = [
@@ -215,6 +219,18 @@ final class PreferencesStore: ObservableObject {
     @Published var autoConnectSSH: Bool {
         didSet { defaults.set(autoConnectSSH, forKey: Keys.autoConnect) }
     }
+    /// 启动时直接进入无痕模式。
+    @Published var incognitoOnLaunch: Bool {
+        didSet { defaults.set(incognitoOnLaunch, forKey: Keys.incognitoOnLaunch) }
+    }
+    /// 地址栏显示完整网址，而不是只显示域名。
+    @Published var showFullAddress: Bool {
+        didSet { defaults.set(showFullAddress, forKey: Keys.showFullAddress) }
+    }
+    /// 拦截明文 http 页面，避免在不知情的情况下被窃听。
+    @Published var blockInsecureHTTP: Bool {
+        didSet { defaults.set(blockInsecureHTTP, forKey: Keys.blockInsecureHTTP) }
+    }
 
     private let defaults = UserDefaults.standard
 
@@ -228,6 +244,9 @@ final class PreferencesStore: ObservableObject {
         static let webDarkMode = "lan.browser.prefs.webDarkMode"
         static let forceWebDark = "lan.browser.prefs.forceWebDark"
         static let autoConnect = "lan.browser.prefs.autoConnect"
+        static let incognitoOnLaunch = "lan.browser.prefs.incognitoOnLaunch"
+        static let showFullAddress = "lan.browser.prefs.showFullAddress"
+        static let blockInsecureHTTP = "lan.browser.prefs.blockInsecureHTTP"
     }
 
     var searchEngine: SearchEngineItem {
@@ -277,6 +296,9 @@ final class PreferencesStore: ObservableObject {
         } else {
             autoConnectSSH = defaults.bool(forKey: Keys.autoConnect)
         }
+        incognitoOnLaunch = defaults.bool(forKey: Keys.incognitoOnLaunch)
+        showFullAddress = defaults.bool(forKey: Keys.showFullAddress)
+        blockInsecureHTTP = defaults.bool(forKey: Keys.blockInsecureHTTP)
     }
 
     func selectEngine(_ id: String) {
@@ -356,7 +378,7 @@ final class PreferencesStore: ObservableObject {
     }
 
     private static func mergeBuiltins(_ stored: [SearchEngineItem]) -> [SearchEngineItem] {
-        var byID = Dictionary(uniqueKeysWithValues: stored.map { ($0.id, $0) })
+        var byID = Dictionary(stored.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         for builtin in SearchEngineItem.builtins {
             if var existing = byID[builtin.id] {
                 existing.title = builtin.title

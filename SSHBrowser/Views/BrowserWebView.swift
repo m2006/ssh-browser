@@ -16,6 +16,9 @@ struct BrowserWebView: UIViewRepresentable {
     var wantsWebDark: Bool
     var forceWebDark: Bool
     var pluginRevision: Int
+    var blocker: ContentBlocker
+    var blockerRevision: Int
+    var blockInsecureHTTP: Bool
     var command: BrowserCommand?
     var commandNonce: Int
     var onEvent: (WebViewEvent) -> Void
@@ -49,14 +52,19 @@ struct BrowserWebView: UIViewRepresentable {
         context.coordinator.desktopMode = desktopMode
         context.coordinator.wantsWebDark = wantsWebDark
         context.coordinator.forceWebDark = forceWebDark
+        context.coordinator.blockInsecureHTTP = blockInsecureHTTP
         Self.applyWebAppearance(to: web, wantsDark: wantsWebDark)
 
         let refresh = UIRefreshControl()
         refresh.addTarget(context.coordinator, action: #selector(Coordinator.handleRefresh(_:)), for: .valueChanged)
         web.scrollView.refreshControl = refresh
         context.coordinator.refreshControl = refresh
-        Task { await plugins.applyToUserContentController(web.configuration.userContentController) }
+        Task {
+            await plugins.applyToUserContentController(web.configuration.userContentController)
+            await blocker.apply(to: web.configuration.userContentController)
+        }
         context.coordinator.appliedPluginRevision = pluginRevision
+        context.coordinator.appliedBlockerRevision = blockerRevision
 
         return web
     }
@@ -66,9 +74,20 @@ struct BrowserWebView: UIViewRepresentable {
         context.coordinator.onEvent = onEvent
         context.coordinator.proxyExpected = proxyExpected
         context.coordinator.plugins = plugins
-        if context.coordinator.appliedPluginRevision != pluginRevision {
+        context.coordinator.blockInsecureHTTP = blockInsecureHTTP
+        let pluginChanged = context.coordinator.appliedPluginRevision != pluginRevision
+        let blockerChanged = context.coordinator.appliedBlockerRevision != blockerRevision
+        if pluginChanged || blockerChanged {
             context.coordinator.appliedPluginRevision = pluginRevision
-            Task { await plugins.applyToUserContentController(webView.configuration.userContentController) }
+            context.coordinator.appliedBlockerRevision = blockerRevision
+            Task {
+                await plugins.applyToUserContentController(webView.configuration.userContentController)
+                await blocker.apply(to: webView.configuration.userContentController)
+            }
+            if blockerChanged, webView.url != nil {
+                // 规则只对新导航生效，切换后重新加载当前页。
+                webView.reload()
+            }
         }
 
         if context.coordinator.desktopMode != desktopMode {
@@ -173,8 +192,10 @@ struct BrowserWebView: UIViewRepresentable {
         var appliedSpec: BrowserProxySpec?
         var appliedNonce = -1
         var appliedPluginRevision = -1
+        var appliedBlockerRevision = -1
         weak var plugins: PluginStore?
         var proxyExpected = false
+        var blockInsecureHTTP = false
         var desktopMode = false
         var wantsWebDark = false
         var forceWebDark = false
@@ -541,11 +562,34 @@ struct BrowserWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if blockInsecureHTTP,
+               !navigationAction.shouldPerformDownload,
+               navigationAction.targetFrame?.isMainFrame ?? true,
+               let url = navigationAction.request.url,
+               url.scheme?.lowercased() == "http",
+               !Self.isLocalHost(url.host) {
+                decisionHandler(.cancel)
+                emit(.phase(.failed("已拦截不安全的 HTTP 页面，避免被窃听。可在「设置 → 网络 → 连接安全」里关闭此保护。")))
+                emit(.loading(false, 0))
+                return
+            }
             if navigationAction.shouldPerformDownload {
                 decisionHandler(.download)
             } else {
                 decisionHandler(.allow)
             }
+        }
+
+        static func isLocalHost(_ host: String?) -> Bool {
+            guard let host = host?.lowercased() else { return false }
+            if host == "localhost" || host == "::1" || host.hasSuffix(".local") { return true }
+            let parts = host.split(separator: ".").compactMap { Int($0) }
+            guard parts.count == 4 else { return false }
+            if parts[0] == 10 || parts[0] == 127 { return true }
+            if parts[0] == 192 && parts[1] == 168 { return true }
+            if parts[0] == 172 && (16...31).contains(parts[1]) { return true }
+            if parts[0] == 169 && parts[1] == 254 { return true }
+            return false
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
