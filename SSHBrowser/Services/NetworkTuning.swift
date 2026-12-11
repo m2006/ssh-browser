@@ -12,7 +12,7 @@ enum NetworkTuning {
         let options = NWProtocolTCP.Options()
         options.noDelay = true
         options.connectionTimeout = connectTimeout
-        options.keepalive = keepalive
+        options.enableKeepalive = keepalive
         options.keepaliveIdle = 30
         options.keepaliveInterval = 10
         options.keepaliveCount = 3
@@ -23,6 +23,8 @@ enum NetworkTuning {
     static func parameters(connectTimeout: Int = 12, keepalive: Bool = true) -> NWParameters {
         let parameters = NWParameters(tls: nil, tcp: tcpOptions(connectTimeout: connectTimeout, keepalive: keepalive))
         parameters.allowLocalEndpointReuse = true
+        // 系统如果配置了 HTTP 代理 / PAC，也不要让它偷偷接管我们自己的转发连接。
+        parameters.preferNoProxies = true
         return parameters
     }
 

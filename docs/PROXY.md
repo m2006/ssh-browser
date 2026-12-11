@@ -101,6 +101,7 @@ WKWebView 仍然只看到一个本地 SOCKS5，由 `SmartProxyRouter` 决定每�
 | `TCP_NODELAY = true` | 关闭 Nagle，避免小请求被合并导致首屏慢 |
 | `keepalive`（30s / 10s / 3 次） | 及时发现被 NAT / 运营商回收的空闲连接 |
 | `connectionTimeout = 12s` | 目标或上游不可达时快速失败，而不是长时间转圈 |
+| `preferNoProxies = true` | 不让系统代理 / PAC 悄悄接管 App 自己的转发连接 |
 | SSH 通道写不动时暂停读取本地连接 | 大文件下载不再无限堆内存 |
 | 服务端关闭时先发 FIN 再收尾 | 下载最后一段不再被截断 |
 | 每个下载用独立记录 | 并发下载不会互相覆盖文件名 |
