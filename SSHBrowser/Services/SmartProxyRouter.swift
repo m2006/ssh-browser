@@ -73,9 +73,7 @@ final class SmartProxyRouter: @unchecked Sendable {
     @discardableResult
     func start() throws -> UInt16 {
         stop()
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
-        parameters.allowLocalEndpointReuse = true
+        let parameters = NetworkTuning.listenerParameters()
         let listener = try NWListener(using: parameters)
         listener.newConnectionHandler = { [weak self] connection in
             connection.start(queue: .global(qos: .userInitiated))
@@ -226,7 +224,7 @@ private enum Relay {
         guard port > 0, port <= 65535, let endpointPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
             throw SSHTunnelError.message("目标端口无效。")
         }
-        let remote = NWConnection(host: NWEndpoint.Host(host), port: endpointPort, using: .tcp)
+        let remote = NWConnection(host: NWEndpoint.Host(host), port: endpointPort, using: NetworkTuning.parameters())
         remote.start(queue: .global(qos: .userInitiated))
         try await NWIO.waitReady(remote)
         await NWIO.bridge(client, remote)
@@ -239,7 +237,7 @@ private enum Relay {
                   let localPort = NWEndpoint.Port(rawValue: local) else {
                 throw SSHTunnelError.message("SSH 本地 SOCKS 还没就绪。")
             }
-            let remote = NWConnection(host: "127.0.0.1", port: localPort, using: .tcp)
+            let remote = NWConnection(host: "127.0.0.1", port: localPort, using: NetworkTuning.parameters())
             remote.start(queue: .global(qos: .userInitiated))
             try await NWIO.waitReady(remote)
             try await SOCKS5Client.connect(remote, host: host, port: port, username: "", password: "")
@@ -251,7 +249,7 @@ private enum Relay {
             let remote = NWConnection(
                 host: NWEndpoint.Host(upstream.host),
                 port: upstreamPort,
-                using: .tcp
+                using: NetworkTuning.parameters()
             )
             remote.start(queue: .global(qos: .userInitiated))
             try await NWIO.waitReady(remote)
@@ -264,7 +262,7 @@ private enum Relay {
             let remote = NWConnection(
                 host: NWEndpoint.Host(upstream.host),
                 port: upstreamPort,
-                using: .tcp
+                using: NetworkTuning.parameters()
             )
             remote.start(queue: .global(qos: .userInitiated))
             try await NWIO.waitReady(remote)
@@ -413,8 +411,23 @@ private enum NWIO {
 
     static func bridge(_ a: NWConnection, _ b: NWConnection) async {
         await withTaskGroup(of: Void.self) { group in
-            group.addTask { await pump(from: a, to: b) }
-            group.addTask { await pump(from: b, to: a) }
+            group.addTask {
+                // 客户端方向结束：服务端不需要再等，直接收掉。
+                await pump(from: a, to: b)
+                b.cancel()
+            }
+            group.addTask {
+                // 服务端方向结束：先给客户端发 FIN，让已排队的数据发完，
+                // 否则下载大文件会在最后一段被截断。
+                await pump(from: b, to: a)
+                a.send(
+                    content: nil,
+                    contentContext: .defaultMessage,
+                    isComplete: true,
+                    completion: .contentProcessed { _ in }
+                )
+            }
+            await group.waitForAll()
         }
         a.cancel()
         b.cancel()
@@ -422,22 +435,32 @@ private enum NWIO {
 
     private static func pump(from: NWConnection, to: NWConnection) async {
         while true {
-            let chunk: Data? = await withCheckedContinuation { continuation in
-                from.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, isComplete, error in
-                    if error != nil || isComplete {
-                        continuation.resume(returning: nil)
-                    } else {
-                        continuation.resume(returning: data)
-                    }
+            let (chunk, finished) = await receive(from)
+            if let chunk, !chunk.isEmpty {
+                let ok: Bool = await withCheckedContinuation { continuation in
+                    to.send(content: chunk, completion: .contentProcessed { error in
+                        continuation.resume(returning: error == nil)
+                    })
+                }
+                if !ok { return }
+            }
+            if finished { return }
+        }
+    }
+
+    /// 一次读取。`finished` 为真时，`chunk` 里可能还有最后一段数据。
+    private static func receive(_ connection: NWConnection) async -> (chunk: Data?, finished: Bool) {
+        await withCheckedContinuation { continuation in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, isComplete, error in
+                if error != nil {
+                    continuation.resume(returning: (nil, true))
+                } else if let data, !data.isEmpty {
+                    continuation.resume(returning: (data, isComplete))
+                } else {
+                    // 没有数据且没有报错，只可能是对端已经结束。
+                    continuation.resume(returning: (nil, true))
                 }
             }
-            guard let chunk, !chunk.isEmpty else { return }
-            let ok: Bool = await withCheckedContinuation { continuation in
-                to.send(content: chunk, completion: .contentProcessed { error in
-                    continuation.resume(returning: error == nil)
-                })
-            }
-            if !ok { return }
         }
     }
 }

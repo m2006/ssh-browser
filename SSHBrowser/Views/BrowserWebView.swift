@@ -211,9 +211,13 @@ struct BrowserWebView: UIViewRepresentable {
         private var lastProgressSent = 0.0
         private var lastProgressAt = Date.distantPast
 
-        private var pendingDownloadURL: URL?
-        private var pendingDownloadSource = ""
-        private var pendingDownloadName = ""
+        private struct PendingDownload {
+            let url: URL
+            let name: String
+            let source: String
+        }
+
+        private var pendingDownloads: [ObjectIdentifier: PendingDownload] = [:]
 
         init(tabID: UUID, onEvent: @escaping (WebViewEvent) -> Void) {
             self.tabID = tabID
@@ -630,10 +634,17 @@ struct BrowserWebView: UIViewRepresentable {
         func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
             let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
                 .appendingPathComponent("Downloads", isDirectory: true)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            var name = suggestedFilename
-            if name.isEmpty { name = response.suggestedFilename ?? "download.bin" }
-            if name.isEmpty { name = "download.bin" }
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            } catch {
+                emit(.toast("下载失败：无法创建下载目录", false))
+                completionHandler(nil)
+                return
+            }
+            let raw = suggestedFilename.isEmpty
+                ? (response.suggestedFilename ?? "download.bin")
+                : suggestedFilename
+            let name = Self.safeFileName(raw)
             var dest = dir.appendingPathComponent(name)
             var n = 1
             while FileManager.default.fileExists(atPath: dest.path) {
@@ -642,32 +653,66 @@ struct BrowserWebView: UIViewRepresentable {
                 dest = dir.appendingPathComponent(ext.isEmpty ? "\(base)-\(n)" : "\(base)-\(n).\(ext)")
                 n += 1
             }
-            pendingDownloadURL = dest
-            pendingDownloadName = name
-            pendingDownloadSource = response.url?.absoluteString ?? download.originalRequest?.url?.absoluteString ?? ""
+            pendingDownloads[ObjectIdentifier(download)] = PendingDownload(
+                url: dest,
+                name: dest.lastPathComponent,
+                source: response.url?.absoluteString ?? download.originalRequest?.url?.absoluteString ?? ""
+            )
+            emit(.toast("开始下载 \(dest.lastPathComponent)…", true))
             completionHandler(dest)
         }
 
         func downloadDidFinish(_ download: WKDownload) {
-            guard let dest = pendingDownloadURL else {
-                emit(.toast("下载完成，可在「下载」里分享。", true))
+            let key = ObjectIdentifier(download)
+            guard let pending = pendingDownloads.removeValue(forKey: key) else {
+                emit(.toast("下载完成，可在「下载」里查看。", true))
                 return
             }
-            let values = try? dest.resourceValues(forKeys: [.fileSizeKey])
+            let values = try? pending.url.resourceValues(forKeys: [.fileSizeKey])
             let size = Int64(values?.fileSize ?? 0)
+            guard FileManager.default.fileExists(atPath: pending.url.path) else {
+                emit(.toast("下载失败：文件没有写入磁盘", false))
+                return
+            }
             let item = DownloadItem(
-                fileName: pendingDownloadName,
-                sourceURL: pendingDownloadSource,
-                localPath: dest.path,
+                fileName: pending.name,
+                sourceURL: pending.source,
+                localPath: pending.url.path,
                 byteCount: size
             )
             emit(.download(item))
-            pendingDownloadURL = nil
+            if size == 0 {
+                emit(.toast("下载完成，但文件是空的：\(pending.name)", false))
+            }
         }
 
         func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-            pendingDownloadURL = nil
+            let key = ObjectIdentifier(download)
+            if let pending = pendingDownloads.removeValue(forKey: key) {
+                try? FileManager.default.removeItem(at: pending.url)
+            }
             emit(.toast("下载失败：\(error.localizedDescription)", false))
+        }
+
+        /// 去掉路径分隔符和控制字符，避免网站给的文件名跳出下载目录。
+        private static func safeFileName(_ raw: String) -> String {
+            var name = (raw as NSString).lastPathComponent
+            name = name.replacingOccurrences(of: "/", with: "_")
+            name = name.replacingOccurrences(of: "\\", with: "_")
+            name = name.replacingOccurrences(of: ":", with: "_")
+            let control = CharacterSet.controlCharacters
+            name = name.components(separatedBy: control).joined()
+            name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if name.isEmpty || name == "." || name == ".." {
+                name = "download.bin"
+            }
+            if name.count > 160 {
+                let ext = (name as NSString).pathExtension
+                let base = (name as NSString).deletingPathExtension
+                let keep = max(1, 150 - ext.count)
+                name = String(base.prefix(keep)) + (ext.isEmpty ? "" : ".\(ext)")
+            }
+            return name
         }
     }
 }

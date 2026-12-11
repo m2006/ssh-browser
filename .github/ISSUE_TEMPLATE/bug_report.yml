@@ -1,0 +1,86 @@
+name: Bug 报告
+description: 报告可复现的问题（代理、页面、下载、设置等）
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。提交前请先看 [常见问题](https://github.com/m2006/ssh-browser#常见问题) 和 [代理排障](https://github.com/m2006/ssh-browser/blob/main/docs/PROXY.md#排障)。
+        安全漏洞请不要用这个模板，按 [SECURITY.md](https://github.com/m2006/ssh-browser/blob/main/SECURITY.md) 私下报告。
+
+  - type: input
+    id: version
+    attributes:
+      label: 澜览版本
+      description: 设置 → 关于 → 版本
+      placeholder: "1.5.1 (7)"
+    validations:
+      required: true
+
+  - type: input
+    id: system
+    attributes:
+      label: iOS 版本与设备
+      placeholder: "iOS 17.5 / iPhone 15"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: proxy
+    attributes:
+      label: 代理模式
+      options:
+        - 直连
+        - 我的 SSH
+        - HTTP 代理
+        - SOCKS5 代理
+        - 智能切换
+        - 与代理无关
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 越具体越好，能稳定复现最好
+      placeholder: |
+        1. 设置 → 代理 → 我的 SSH，填写 ...
+        2. 打开 ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 如果有错误提示，请原样贴出来
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息
+      description: 截图、录屏、目标站点、文件大小、服务器类型（不要贴密码 / 私钥 / token）
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索过现有 issue，没有重复
+          required: true
+        - label: 我使用的是自己拥有或获授权使用的服务器
+          required: true

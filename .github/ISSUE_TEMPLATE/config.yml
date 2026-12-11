@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞
+    url: https://github.com/m2006/ssh-browser/security/advisories/new
+    about: 请不要公开报告安全漏洞，使用私密漏洞报告
+  - name: 代理排障
+    url: https://github.com/m2006/ssh-browser/blob/main/docs/PROXY.md#5-排障
+    about: 加载慢、断线、下载失败的排查步骤

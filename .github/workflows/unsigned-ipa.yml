@@ -8,12 +8,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   unsigned-ipa:
     runs-on: macos-15
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Prefer Xcode 26.3 for liquid glass
         run: |
           set -euo pipefail
@@ -45,13 +49,15 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # 只在主 job 被取消 / 跑不起来时兜底（例如 arm64 运行器容量不足）。
+  # 编译错误时重试没有意义，还会白白多跑一次完整构建。
   unsigned-ipa-intel:
     needs: unsigned-ipa
-    if: always() && (needs.unsigned-ipa.result == 'cancelled' || needs.unsigned-ipa.result == 'failure')
+    if: always() && needs.unsigned-ipa.result == 'cancelled'
     runs-on: macos-15-intel
     timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Prefer Xcode 26.3 for liquid glass
         run: |
           set -euo pipefail

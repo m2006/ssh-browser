@@ -328,7 +328,7 @@ struct SettingsSheet: View {
     @State private var clearCache = true
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.1"
     }
 
     var body: some View {
@@ -748,6 +748,7 @@ struct ProxySettingsView: View {
                         .autocorrectionDisabled()
                         .font(.system(.footnote, design: .monospaced))
                     Toggle("打开时自动连接", isOn: Binding(get: { prefs.autoConnectSSH }, set: { prefs.autoConnectSSH = $0 }))
+                    Toggle("掉线后自动重连", isOn: Binding(get: { routes.autoReconnect }, set: { routes.autoReconnect = $0 }))
                     HStack {
                         Button(routes.isConnecting ? "连接中…" : "连接") {
                             Task { await routes.connect() }
@@ -761,7 +762,7 @@ struct ProxySettingsView: View {
                 } header: {
                     Text("我的 SSH")
                 } footer: {
-                    Text("应用内本地 SOCKS，不是系统 VPN。主机指纹目前不校验。密码和私钥保存在本机钥匙串。手动断开后，本次前台不会立刻自动重连。")
+                    Text("应用内本地 SOCKS，不是系统 VPN。首次连接会记录 SSH 主机指纹，之后自动比对。密码和私钥保存在本机钥匙串。关闭「掉线后自动重连」时，断线会停在未连接状态。")
                 }
             }
 

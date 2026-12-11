@@ -72,6 +72,8 @@ final class RouteCenter: ObservableObject {
             if mode != .ssh {
                 suppressAutoConnect = false
             }
+            cancelReconnect()
+            hadConnection = false
             persist()
             refreshStatusForCurrentMode()
             apply()
@@ -106,6 +108,10 @@ final class RouteCenter: ObservableObject {
     @Published var status = "未连接"
     @Published private(set) var socksPort: UInt16?
     @Published private(set) var isConnecting = false
+    /// SSH 掉线后是否自动重连。
+    @Published var autoReconnect: Bool {
+        didSet { defaults.set(autoReconnect, forKey: "lan.browser.route.autoReconnect") }
+    }
     /// 已记录的主机指纹（首次连接后写入）。
     @Published private(set) var hostKeyFingerprint: String?
 
@@ -115,10 +121,20 @@ final class RouteCenter: ObservableObject {
     private let defaults = UserDefaults.standard
     /// 用户点过「断开」后，这一次前台期间不再自动连；冷启动会重新允许。
     private var suppressAutoConnect = false
+    /// 本次前台是否成功连过；只有连过才在回前台时自动恢复，避免一打开就弹连接。
+    private var hadConnection = false
+    private var reconnectTask: Task<Void, Never>?
+    private var reconnectAttempt = 0
+    private var healthTask: Task<Void, Never>?
 
     init(gate: RouteGate = RouteGate()) {
         self.gate = gate
         mode = RouteMode(rawValue: UserDefaults.standard.string(forKey: "lan.browser.route.mode") ?? "") ?? .ssh
+        if UserDefaults.standard.object(forKey: "lan.browser.route.autoReconnect") == nil {
+            autoReconnect = true
+        } else {
+            autoReconnect = UserDefaults.standard.bool(forKey: "lan.browser.route.autoReconnect")
+        }
         host = UserDefaults.standard.string(forKey: "lan.browser.ssh.host") ?? ""
         portText = UserDefaults.standard.string(forKey: "lan.browser.ssh.port") ?? "22"
         username = UserDefaults.standard.string(forKey: "lan.browser.ssh.user") ?? ""
@@ -151,6 +167,14 @@ final class RouteCenter: ObservableObject {
         refreshStatusForCurrentMode()
         hostKeyFingerprint = SSHTunnel.storedFingerprint(for: host.trimmingCharacters(in: .whitespacesAndNewlines))
         apply()
+
+        // SSH 掉线后立刻清掉死端口，并自动尝试恢复。
+        tunnel.setOnUnexpectedDisconnect { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.handleTunnelDrop()
+            }
+        }
     }
 
     var modeSummary: String { mode.title }
@@ -264,10 +288,30 @@ final class RouteCenter: ObservableObject {
         await connect(automatic: true)
     }
 
+    /// 从后台回到前台：之前连过、但连接已掉时，自动恢复一次。
+    func resumeIfNeeded() async {
+        guard modeWantsSSH, hadConnection, socksPort == nil, !isConnecting, !suppressAutoConnect else {
+            return
+        }
+        reconnectAttempt = 0
+        await connect(automatic: true)
+    }
+
+    /// 「重新连接」按钮：清掉退避计数，立即重试一次。
+    func retryNow() async {
+        cancelReconnect()
+        suppressAutoConnect = false
+        await connect()
+    }
+
     func connect(automatic: Bool = false) async {
-        let wantsSSH = mode == .ssh || (mode == .smart && smartUpstreamKind == .ssh)
-        guard wantsSSH else { return }
+        guard modeWantsSSH else { return }
         guard !isConnecting else { return }
+        // 手动连接时顺手取消排队中的自动重连；如果是自动重连任务本身，
+        // 它已经先把 reconnectTask 置空，这里不会误取消自己。
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        stopHealthMonitor()
         if !automatic {
             suppressAutoConnect = false
         }
@@ -288,27 +332,106 @@ final class RouteCenter: ObservableObject {
                 privateKey: privateKey
             )
             socksPort = local
+            hadConnection = true
+            reconnectAttempt = 0
             try? KeychainStore.save(password, account: "ssh-password")
             try? KeychainStore.save(privateKey, account: "ssh-key")
             hostKeyFingerprint = SSHTunnel.storedFingerprint(for: host.trimmingCharacters(in: .whitespacesAndNewlines))
             persist()
             status = automatic ? "已自动连上，本地 SOCKS \(local)" : "已连上，本地 SOCKS \(local)"
             apply()
+            startHealthMonitor()
         } catch {
             socksPort = nil
             status = automatic
                 ? "自动连接失败：\(error.localizedDescription)"
                 : "连接失败：\(error.localizedDescription)"
             apply()
+            stopHealthMonitor()
+            if automatic {
+                scheduleReconnectIfNeeded()
+            }
         }
     }
 
     func disconnect() {
         suppressAutoConnect = true
+        hadConnection = false
+        cancelReconnect()
         tunnel.stop()
         socksPort = nil
         status = "已断开"
         apply()
+    }
+
+    // MARK: - 掉线与自动恢复
+
+    private var modeWantsSSH: Bool {
+        mode == .ssh || (mode == .smart && smartUpstreamKind == .ssh)
+    }
+
+    /// SSH 在后台被系统或网络回收时，清理死端口并进入退避重连。
+    private func handleTunnelDrop() {
+        guard modeWantsSSH else { return }
+        guard socksPort != nil else { return }
+        stopHealthMonitor()
+        socksPort = nil
+        apply()
+        guard autoReconnect else {
+            status = "连接已断开（自动重连已关闭）"
+            return
+        }
+        status = "连接已断开，正在重连…"
+        scheduleReconnectIfNeeded()
+    }
+
+    private func scheduleReconnectIfNeeded() {
+        reconnectTask?.cancel()
+        guard autoReconnect, modeWantsSSH, !suppressAutoConnect else { return }
+        guard reconnectAttempt < 6 else {
+            status = "自动重连失败，请检查代理设置后手动连接"
+            return
+        }
+        let delays: [Double] = [1, 2, 4, 8, 15, 30]
+        let delay = delays[min(reconnectAttempt, delays.count - 1)]
+        reconnectAttempt += 1
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            await self.runScheduledReconnect()
+        }
+    }
+
+    private func runScheduledReconnect() async {
+        reconnectTask = nil
+        await connect(automatic: true)
+    }
+
+    private func cancelReconnect() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        stopHealthMonitor()
+        reconnectAttempt = 0
+    }
+
+    /// 兜底：个别网络切换不会立刻触发 NIO 的 closeFuture，定时检查一次。
+    private func startHealthMonitor() {
+        healthTask?.cancel()
+        healthTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                guard !Task.isCancelled, let self else { return }
+                guard self.socksPort != nil else { continue }
+                if !self.tunnel.isAlive {
+                    self.handleTunnelDrop()
+                }
+            }
+        }
+    }
+
+    private func stopHealthMonitor() {
+        healthTask?.cancel()
+        healthTask = nil
     }
 
     /// 清除已记录的主机指纹。下次连接会重新记录（用于服务器真的换了密钥时）。
@@ -556,6 +679,23 @@ final class SSHTunnel: @unchecked Sendable {
     private var client: SSHClient?
     private var listener: NWListener?
     private var connections: [UUID: NWConnection] = [:]
+    /// 每次连接 / 断开都会 +1。旧连接的回调靠它识别并忽略。
+    private var generation = 0
+    private var onUnexpectedDisconnect: (@Sendable () -> Void)?
+
+    /// 注册「非用户主动断开」的回调，用于清理本地端口并触发自动重连。
+    func setOnUnexpectedDisconnect(_ handler: (@Sendable () -> Void)?) {
+        lock.lock()
+        onUnexpectedDisconnect = handler
+        lock.unlock()
+    }
+
+    var isAlive: Bool {
+        lock.lock()
+        let ssh = client
+        lock.unlock()
+        return ssh?.isConnected ?? false
+    }
 
     // MARK: - 主机指纹（首次连接即信任）
 
@@ -581,15 +721,53 @@ final class SSHTunnel: @unchecked Sendable {
             hostKeyValidator: .custom(TOFUHostKeyValidator(host: host))
         )
         let ssh = try await SSHClient.connect(to: settings)
-        let local = try startListener(ssh: ssh)
+
         lock.lock()
+        generation += 1
+        let currentGeneration = generation
         client = ssh
         lock.unlock()
-        return local
+
+        // SSH 掉线（切网、休眠、NAT 回收、服务器踢人）时：
+        // 1. 关掉本地监听和所有转发连接，让 WKWebView 立刻失败而不是挂住；
+        // 2. 通知上层清理端口，由上层决定是否自动重连。
+        ssh.onDisconnect { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let isCurrent = self.generation == currentGeneration && self.client === ssh
+            let handler = isCurrent ? self.onUnexpectedDisconnect : nil
+            if isCurrent {
+                self.listener?.cancel()
+                self.listener = nil
+                let open = Array(self.connections.values)
+                self.connections.removeAll()
+                self.client = nil
+                self.lock.unlock()
+                ssh.onDisconnect(perform: {})
+                open.forEach { $0.cancel() }
+            } else {
+                self.lock.unlock()
+            }
+            handler?()
+        }
+
+        do {
+            let local = try startListener(ssh: ssh)
+            // 监听器启动期间连接可能已经断开，避免把死端口交给 WKWebView。
+            guard ssh.isConnected else {
+                stop()
+                throw SSHTunnelError.message("SSH 连接已断开，请重试。")
+            }
+            return local
+        } catch {
+            stop()
+            throw error
+        }
     }
 
     func stop() {
         lock.lock()
+        generation += 1
         listener?.cancel()
         listener = nil
         let open = connections.values
@@ -598,13 +776,13 @@ final class SSHTunnel: @unchecked Sendable {
         client = nil
         lock.unlock()
         open.forEach { $0.cancel() }
+        // 清掉回调，避免旧连接继续触发「意外断开」或形成闭包自引用。
+        ssh?.onDisconnect(perform: {})
         Task { try? await ssh?.close() }
     }
 
     private func startListener(ssh: SSHClient) throws -> UInt16 {
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
-        parameters.allowLocalEndpointReuse = true
+        let parameters = NetworkTuning.listenerParameters()
         let listener = try NWListener(using: parameters)
         listener.newConnectionHandler = { [weak self] connection in
             connection.start(queue: .global(qos: .userInitiated))
@@ -669,15 +847,21 @@ final class SSHTunnel: @unchecked Sendable {
 private final class TunnelBridge: ChannelInboundHandler {
     typealias InboundIn = ByteBuffer
     private let connection: NWConnection
+    private let queue = DispatchQueue(label: "lan.tunnel.bridge")
     private var channel: Channel?
+    private var receiveArmed = false
+    private var channelWritable = true
 
     init(connection: NWConnection) {
         self.connection = connection
     }
 
     func startReading(channel: Channel) {
-        self.channel = channel
-        receive()
+        queue.async {
+            self.channel = channel
+            self.channelWritable = channel.isWritable
+            self.pump()
+        }
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -686,23 +870,41 @@ private final class TunnelBridge: ChannelInboundHandler {
         connection.send(content: Data(bytes), completion: .contentProcessed { _ in })
     }
 
-    func channelInactive(context: ChannelHandlerContext) {
-        connection.cancel()
+    /// SSH 通道写不动时暂停读取本地连接，避免大文件下载把内存堆爆。
+    func channelWritabilityChanged(context: ChannelHandlerContext) {
+        let writable = context.channel.isWritable
+        queue.async {
+            self.channelWritable = writable
+            if writable { self.pump() }
+        }
+        context.fireChannelWritabilityChanged()
     }
 
-    private func receive() {
+    func channelInactive(context: ChannelHandlerContext) {
+        queue.async {
+            self.connection.cancel()
+        }
+    }
+
+    /// 只在 `queue` 上调用，`receiveArmed` / `channelWritable` 不会被多线程同时改。
+    private func pump() {
+        guard !receiveArmed, channelWritable, let channel else { return }
+        receiveArmed = true
         connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, isComplete, error in
-            guard let self, let channel = self.channel else { return }
-            if let data, !data.isEmpty {
-                var buffer = channel.allocator.buffer(capacity: data.count)
-                buffer.writeBytes(data)
-                channel.writeAndFlush(buffer, promise: nil)
+            guard let self else { return }
+            self.queue.async {
+                self.receiveArmed = false
+                if let data, !data.isEmpty {
+                    var buffer = channel.allocator.buffer(capacity: data.count)
+                    buffer.writeBytes(data)
+                    channel.writeAndFlush(buffer, promise: nil)
+                }
+                if isComplete || error != nil {
+                    channel.close(promise: nil)
+                    return
+                }
+                self.pump()
             }
-            if isComplete || error != nil {
-                channel.close(promise: nil)
-                return
-            }
-            self.receive()
         }
     }
 }

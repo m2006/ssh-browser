@@ -1,0 +1,54 @@
+name: 功能建议
+description: 提出新功能或改进建议
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先说明「解决什么问题」，再说明「想怎么做」。这个项目优先做真实可用、失败可解释的功能。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决的问题
+      placeholder: "例如：在智能模式下，我希望 ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议的做法
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的替代方案
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及模块
+      options:
+        - 代理 / 网络
+        - 浏览 / 标签 / 下载
+        - 广告拦截 / 插件
+        - 设置 / 外观
+        - 智能体
+        - 文档 / 构建
+        - 其他
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索过现有 issue，没有重复
+          required: true
