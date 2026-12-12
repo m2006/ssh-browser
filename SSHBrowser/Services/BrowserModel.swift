@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import SwiftUI
 import UIKit
+import WebKit
 
 struct BrowserTab: Identifiable, Equatable {
     let id: UUID
@@ -593,6 +594,20 @@ final class BrowserModel: ObservableObject {
         guard let cont = pageContextContinuation else { return }
         pageContextContinuation = nil
         cont.resume(returning: AgentPageContext(title: title, url: url, text: text))
+    }
+
+    /// 清掉某个网站的 Cookie / 缓存 / 本地存储，用于重定向循环或登录异常。
+    func clearSiteData(host: String?) async {
+        guard let host, !host.isEmpty else { return }
+        let store = WKWebsiteDataStore.default()
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let records = await store.dataRecords(ofTypes: types)
+        let target = records.filter { record in
+            record.displayName.lowercased().contains(host.lowercased())
+        }
+        guard !target.isEmpty else { return }
+        await store.removeData(ofTypes: types, for: target)
+        flash("已清除 \(host) 的网站数据", good: true)
     }
 
     // MARK: - 语音对话

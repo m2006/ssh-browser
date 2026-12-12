@@ -8,7 +8,6 @@ import WebKit
 /// 不联网、不上传任何数据。规则只做两件事：拦截常见广告/追踪域名、把 http 升级成 https。
 final class ContentBlocker: ObservableObject {
     static let adsIdentifier = "app.lan.sshbrowser.blocker.ads.v1"
-    static let httpsIdentifier = "app.lan.sshbrowser.blocker.https.v1"
 
     /// 规则变化时递增，网页据此重新安装规则。
     @Published private(set) var revision = 0
@@ -33,7 +32,6 @@ final class ContentBlocker: ObservableObject {
     private let defaults = UserDefaults.standard
     private let ruleStore = WKContentRuleListStore.default()
     private var adsList: WKContentRuleList?
-    private var httpsList: WKContentRuleList?
 
     private enum Keys {
         static let blockAds = "lan.browser.blocker.ads"
@@ -75,25 +73,19 @@ final class ContentBlocker: ObservableObject {
     /// 从磁盘缓存或即时编译，保证规则可用。
     @MainActor
     func ensureCompiled() async {
-        guard blockAds || httpsUpgrade else { return }
-        if blockAds, adsList == nil {
+        guard blockAds else { return }
+        if adsList == nil {
             adsList = await compile(identifier: Self.adsIdentifier, rules: Self.adsRules)
-        }
-        if httpsUpgrade, httpsList == nil {
-            httpsList = await compile(identifier: Self.httpsIdentifier, rules: Self.httpsRules)
         }
     }
 
     /// 把已启用的规则装进网页。调用前请先清空旧规则（PluginStore 已负责）。
     @MainActor
     func apply(to controller: WKUserContentController) async {
-        guard isAnyEnabled else { return }
+        guard blockAds else { return }
         await ensureCompiled()
-        if blockAds, let adsList {
+        if let adsList {
             controller.add(adsList)
-        }
-        if httpsUpgrade, let httpsList {
-            controller.add(httpsList)
         }
     }
 
@@ -218,29 +210,6 @@ final class ContentBlocker: ObservableObject {
                 "action": ["type": "block"]
             ]
         }
-        return jsonString(rules)
-    }
-
-    static var httpsRules: String {
-        // 只升级主文档。局域网地址（路由器后台、NAS、.local）不升级，
-        // 否则这些只支持 http 的设备会直接打不开。
-        let rules: [[String: Any]] = [
-            [
-                "trigger": [
-                    "url-filter": "^http://",
-                    "unless-top-url": [
-                        "^http://localhost[:/]",
-                        "^http://127\\.",
-                        "^http://\\[::1\\]",
-                        "^http://10\\.",
-                        "^http://192\\.168\\.",
-                        "^http://172\\.(1[6-9]|2[0-9]|3[01])\\.",
-                        "^http://[^/]+\\.local[:/]"
-                    ]
-                ] as [String: Any],
-                "action": ["type": "make-https"] as [String: Any]
-            ]
-        ]
         return jsonString(rules)
     }
 
