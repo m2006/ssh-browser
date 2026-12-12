@@ -74,7 +74,11 @@ struct BrowserChrome: View {
         .sheet(isPresented: $model.showTabs) { TabsSheet().environmentObject(model) }
         .sheet(isPresented: $model.showBookmarks) { BookmarksSheet().environmentObject(model) }
         .sheet(isPresented: $model.showHistory) { HistorySheet().environmentObject(model) }
-        .sheet(isPresented: $model.showDownloads) { DownloadsSheet().environmentObject(model) }
+        .sheet(isPresented: $model.showDownloads) {
+            DownloadsSheet()
+                .environmentObject(model)
+                .environmentObject(model.fastDownloads)
+        }
         .sheet(isPresented: $model.showServer) {
             ServerHomeView()
                 .environmentObject(model)
@@ -729,6 +733,14 @@ struct BrowserChrome: View {
             model.openURL(url, inNewTab: newTab)
         case .pageContext(let title, let url, let text):
             model.fulfillPageContext(title: title, url: url, text: text)
+        case .fastDownload(let url, let suggestedName, let headers):
+            model.fastDownloads.enqueue(
+                url: url,
+                fileName: suggestedName,
+                headers: headers,
+                proxySpec: model.activeProxySpec
+            )
+            model.flash("已加入高速下载", good: true)
         case .googleIdentity:
             // 账号集成已移除，网页登录仍按普通网站处理。
             break
