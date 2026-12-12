@@ -21,7 +21,7 @@ struct SidebarView: View {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 6) {
                     sidebarButton("sparkles", "智能体") {
-                        open { model.showAgent = true }
+                        open { model.showAgentHome = true }
                     }
                     sidebarButton("bookmark", "书签") {
                         open { model.showBookmarks = true }

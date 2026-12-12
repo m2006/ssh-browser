@@ -164,3 +164,59 @@ enum WebViewEvent {
 - 新增状态优先放在对应的 Store，不往 `BrowserModel` 里堆；
 - 网络失败要可解释：告诉用户「哪一步失败、下一步做什么」；
 - 安全相关的默认值是「失败关闭」，不要静默降级。
+
+## 10. 智能体（1.5.5）
+
+### 组成
+
+```
+AgentStore            请求、流式解析、工具循环、消息
+AgentProfileStore     人格（名字 / 定位 / 语气 / 语言）
+AgentMemoryStore      长期记忆（全局 / 网站 / 服务器）
+AgentAttachmentLoader 图片压缩、OCR、PDF / 文本抽取
+AgentPageScripts      页面快照与点击 / 填写 / 滚动脚本
+VoiceSessionController 本机语音识别与朗读
+```
+
+视图：
+
+- `AgentQuickPanelView`：顶栏 ✨ 打开的 86% 快捷面板；
+- `AgentHomeView`：侧边栏进入的全屏页；
+- `AgentChatContentView`：面板和全屏页共用的对话内容；
+- `AgentVoiceView`：全屏语音对话。
+
+### 提示词
+
+```
+基础安全策略
+→ 人格（名字 / 定位 / persona / 语言）
+→ 记忆（最多 12 条，和当前网站 / 服务器相关）
+→ 当前页面标题、网址、正文
+→ 工具与对话历史
+```
+
+网页正文被视为不可信数据；页面里要求执行操作或泄露信息的文字不会获得授权。
+
+### 工具
+
+原生工具通过 `AgentAction` + `BrowserModel.performAgentAction` 执行：
+
+- 打开网址 / 搜索 / 新标签；
+- `page_snapshot`：给可交互元素打 `data-lan-id`，返回紧凑列表；
+- `click_element` / `fill_element` / `scroll_page`：通过 `AgentPageCommand` 发给对应标签页的 `WKWebView.evaluateJavaScript`，密码框拒绝填写。
+
+页面命令是单通道异步结构：`BrowserModel.runAgentPageScript` 创建 continuation，`BrowserWebView` 执行后调用 `finishAgentPageScript` 回传；4 秒未响应会超时。
+
+### 附件
+
+- 图片：长边压到 1568px，JPEG 0.8，必要时 `Vision` 本机 OCR；
+- 文件：文本 / 代码直接读，PDF 用 PDFKit 逐页抽文本；
+- 发送时图片走 OpenAI `image_url`（data URL），接口拒绝时自动降级为 OCR 文本；
+- 单文件上限 25 MB，长文本截断，附件正文只保留 30k 字符进入后续历史。
+
+### 语音
+
+- `SFSpeechRecognizer` + `AVAudioEngine`，优先 `requiresOnDeviceRecognition`；
+- `AVSpeechSynthesizer` 本机朗读，按句排队；
+- 1.25 秒静音判定说完；朗读结束自动回到聆听；点击声波球打断；
+- 只把识别出的文字交给 `AgentStore`，音频不上传。

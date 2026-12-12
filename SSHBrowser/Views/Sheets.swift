@@ -335,7 +335,7 @@ struct SettingsSheet: View {
     @State private var clearCache = true
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.2"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
     }
 
     var body: some View {
@@ -515,6 +515,8 @@ struct SettingsSheet: View {
                     .keyboardType(.URL)
             }
 
+            Toggle("地址栏显示完整网址", isOn: Binding(get: { prefs.showFullAddress }, set: { prefs.showFullAddress = $0 }))
+
             Picker("外观", selection: Binding(get: { prefs.appearance }, set: { prefs.appearance = $0 })) {
                 ForEach(AppearanceMode.allCases) { mode in
                     Text(mode.title).tag(mode)
@@ -542,20 +544,30 @@ struct SettingsSheet: View {
 
     // MARK: - 智能体
 
+    @ViewBuilder
     private var agentSection: some View {
         Section {
             NavigationLink {
-                AgentSettingsView()
+                AgentSettingsHubView()
                     .environmentObject(model.agent)
+                    .environmentObject(model.agentProfiles)
+                    .environmentObject(model.agentMemory)
             } label: {
                 HStack {
                     Label("智能体", systemImage: "sparkles")
                     Spacer()
-                    Text(model.agent.statusLine)
+                    Text(model.agentProfiles.active.name)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
+        } header: {
+            Text("智能体")
+        } footer: {
+            Text("智能体使用你自己填写的接口，密钥只存在本机钥匙串。")
+        }
+
+        Section {
             NavigationLink {
                 PluginSettingsView()
                     .environmentObject(model.plugins)
@@ -568,9 +580,9 @@ struct SettingsSheet: View {
                 }
             }
         } header: {
-            Text("扩展能力")
+            Text("扩展")
         } footer: {
-            Text("智能体使用你自己填写的接口，密钥只存在本机钥匙串。插件只运行页面内的 content_scripts，不能读取你的其他 App 数据。")
+            Text("插件只运行页面内的 content_scripts，不能读取你的其他 App 数据。")
         }
     }
 
@@ -614,9 +626,7 @@ struct SecuritySettingsView: View {
     var body: some View {
         Form {
             Section {
-                Toggle("HTTPS 优先", isOn: Binding(get: { blocker.httpsUpgrade }, set: { blocker.httpsUpgrade = $0 }))
                 Toggle("拦截明文 HTTP 页面", isOn: Binding(get: { prefs.blockInsecureHTTP }, set: { prefs.blockInsecureHTTP = $0 }))
-                Toggle("地址栏显示完整网址", isOn: Binding(get: { prefs.showFullAddress }, set: { prefs.showFullAddress = $0 }))
             } header: {
                 Text("网页安全")
             } footer: {
@@ -1214,6 +1224,7 @@ struct AgentSettingsView: View {
                         .autocorrectionDisabled()
                 }
                 Toggle("显示密钥", isOn: $revealKey)
+                Toggle("模型支持图片输入", isOn: $agent.supportsImages)
                 Button("保存密钥") {
                     do {
                         try agent.setAPIKey(apiKeyDraft)
@@ -1238,7 +1249,7 @@ struct AgentSettingsView: View {
             } header: {
                 Text("OpenAI 兼容接口")
             } footer: {
-                Text("地址可填 https://api.openai.com/v1 或完整的 …/chat/completions。密钥不会写入普通设置，只进本机钥匙串。澜览不内置任何第三方密钥。")
+                Text("地址可填 https://api.openai.com/v1 或完整的 …/chat/completions。密钥不会写入普通设置，只进本机钥匙串。澜览不内置任何第三方密钥。\n\n关闭「模型支持图片输入」后，图片会先用本机 OCR 转成文字再发送；接口不接受图片时也会自动降级重试。")
             }
 
             Section("状态") {

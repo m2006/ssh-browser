@@ -144,6 +144,7 @@ final class BrowserModel: ObservableObject {
     @Published var showFind = false
     @Published var showGoogleAccount = false
     @Published var showAgent = false
+    @Published var showAgentHome = false
     @Published var shareURL: URL?
     @Published var banner: String?
     @Published var bannerGood = true
@@ -161,10 +162,16 @@ final class BrowserModel: ObservableObject {
     let googleAccount: GoogleAccountStore
     let favicons: FaviconStore
     let agent: AgentStore
+    let agentProfiles: AgentProfileStore
+    let agentMemory: AgentMemoryStore
     let plugins: PluginStore
     let blocker: ContentBlocker
     private let avatarProbe = GoogleAvatarProbe()
     private var pageContextContinuation: CheckedContinuation<AgentPageContext, Never>?
+    /// 智能体发往标签页的 JS 命令；同一时间只跑一条。
+    @Published private(set) var agentPageCommand: AgentPageCommand?
+    private var agentPageContinuation: CheckedContinuation<(Any?, String?), Never>?
+    private var agentPageTimeoutTask: Task<Void, Never>?
 
     private var bannerTask: Task<Void, Never>?
     /// 把拦截器的变化转发给界面，确保开关后网页立即重新安装规则。
@@ -203,6 +210,8 @@ final class BrowserModel: ObservableObject {
         self.googleAccount = GoogleAccountStore()
         self.favicons = FaviconStore()
         self.agent = AgentStore()
+        self.agentProfiles = AgentProfileStore()
+        self.agentMemory = AgentMemoryStore()
         self.plugins = PluginStore()
         self.blocker = ContentBlocker()
         let restored = Self.loadSavedSession(enabled: !prefs.incognitoOnLaunch)
@@ -532,6 +541,43 @@ final class BrowserModel: ObservableObject {
         }
     }
 
+    // MARK: - 智能体页面操作
+
+    func runAgentPageScript(tabID: UUID, script: String, timeout: TimeInterval = 4) async -> String {
+        if agentPageContinuation != nil {
+            resumePendingAgentPageScript(result: nil, error: "被新的页面操作替换")
+        }
+        let command = AgentPageCommand(id: UUID(), tabID: tabID, script: script)
+        let (result, error) = await withCheckedContinuation { (continuation: CheckedContinuation<(Any?, String?), Never>) in
+            agentPageContinuation = continuation
+            agentPageCommand = command
+            agentPageTimeoutTask?.cancel()
+            agentPageTimeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                guard !Task.isCancelled, let self, self.agentPageCommand?.id == command.id else { return }
+                self.resumePendingAgentPageScript(result: nil, error: "页面没有响应，可能正在加载。")
+            }
+        }
+        if let error {
+            return "页面操作失败：\(error)"
+        }
+        return AgentPageScripts.format(result: result)
+    }
+
+    func finishAgentPageScript(id: UUID, result: Any?, error: String?) {
+        guard agentPageCommand?.id == id else { return }
+        resumePendingAgentPageScript(result: result, error: error)
+    }
+
+    private func resumePendingAgentPageScript(result: Any?, error: String?) {
+        guard let continuation = agentPageContinuation else { return }
+        agentPageContinuation = nil
+        agentPageCommand = nil
+        agentPageTimeoutTask?.cancel()
+        agentPageTimeoutTask = nil
+        continuation.resume(returning: (result, error))
+    }
+
     func fulfillPageContext(title: String, url: URL?, text: String) {
         guard let cont = pageContextContinuation else { return }
         pageContextContinuation = nil
@@ -549,6 +595,18 @@ final class BrowserModel: ObservableObject {
         case .newTab:
             newTab()
             return "已新建标签页"
+        case .pageSnapshot:
+            let text = await runAgentPageScript(tabID: activeTab.id, script: AgentPageScripts.snapshot)
+            return "当前页面可交互元素：\n" + text
+        case .clickElement(let id):
+            return await runAgentPageScript(tabID: activeTab.id, script: AgentPageScripts.click(id: id))
+        case .fillElement(let id, let text):
+            return await runAgentPageScript(
+                tabID: activeTab.id,
+                script: AgentPageScripts.fill(id: id, text: text)
+            )
+        case .scrollPage(let direction):
+            return await runAgentPageScript(tabID: activeTab.id, script: AgentPageScripts.scroll(direction: direction))
         }
     }
 
