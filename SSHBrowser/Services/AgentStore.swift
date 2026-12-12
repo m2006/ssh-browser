@@ -448,7 +448,12 @@ final class AgentStore: ObservableObject {
         dropImages: Bool
     ) -> Any {
         var blocks = [prompt]
-        let text = attachmentText(attachments)
+        var text = attachmentText(attachments)
+        let maxCharacters = 24_000
+        if text.count > maxCharacters {
+            let index = text.index(text.startIndex, offsetBy: maxCharacters)
+            text = String(text[..<index]) + "\n…（附件内容较长，本次只发送前一部分）"
+        }
         if !text.isEmpty {
             blocks.append("[附件内容]\n" + text)
         }

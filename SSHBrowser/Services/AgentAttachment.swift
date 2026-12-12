@@ -40,9 +40,13 @@ struct AgentAttachmentDraft: Identifiable {
     }
 
     func payload(supportsImages: Bool) -> AgentAttachmentPayload {
-        AgentAttachmentPayload(
+        var body = text
+        if imageDataURL != nil, body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body = "（图片，本机未识别出文字）"
+        }
+        return AgentAttachmentPayload(
             name: name,
-            text: text,
+            text: body,
             imageDataURL: supportsImages ? imageDataURL : nil
         )
     }
