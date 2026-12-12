@@ -14,17 +14,22 @@ struct BrowserChrome: View {
             if !model.routes.isReady(for: model.activeTab.url.host)
                 && !model.activeTab.isStartPage
                 && !model.activeTab.showsContent {
-                // 页面已经显示出来时，线路抖动不要用全屏遮罩盖住内容，
-                // 只在顶栏下面给一条窄提示；否则会像「网页卡住了」。
-                proxyNotReadyOverlay
+                routeWaitingView
             } else if case .failed(let message) = model.activeTab.phase, !model.activeTab.isStartPage {
-                statusOverlay(title: "网页没有打开", message: message, retry: true)
+                webErrorView(message)
             }
 
             if model.isEditingAddress && !addressDraft.isEmpty {
                 suggestionsOverlay
             }
 
+            if model.voiceActive {
+                VoiceOverlayView()
+                    .environmentObject(model)
+                    .environmentObject(model.agent)
+                    .environmentObject(model.agentProfiles)
+                    .zIndex(30)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -67,6 +72,17 @@ struct BrowserChrome: View {
         .sheet(isPresented: $model.showBookmarks) { BookmarksSheet().environmentObject(model) }
         .sheet(isPresented: $model.showHistory) { HistorySheet().environmentObject(model) }
         .sheet(isPresented: $model.showDownloads) { DownloadsSheet().environmentObject(model) }
+        .sheet(isPresented: $model.showServer) {
+            ServerHomeView()
+                .environmentObject(model)
+                .environmentObject(model.routes)
+        }
+        .sheet(isPresented: $model.showRouteSettings) {
+            RouteSettingsSheet()
+                .environmentObject(model)
+                .environmentObject(model.routes)
+                .environmentObject(model.prefs)
+        }
         .sheet(isPresented: $model.showSettings) {
             SettingsSheet()
                 .environmentObject(model)
@@ -79,7 +95,6 @@ struct BrowserChrome: View {
                 .environmentObject(model.agentProfiles)
                 .environmentObject(model.agentMemory)
         }
-        .sheet(isPresented: $model.showGoogleAccount) { GoogleAccountSheet().environmentObject(model) }
         .sheet(isPresented: $model.showAgent) {
             AgentQuickPanelView()
                 .environmentObject(model)
@@ -105,15 +120,12 @@ struct BrowserChrome: View {
         }
         .task {
             syncAddressDraft()
-            await model.googleAccount.refreshFromCookies()
             if model.prefs.autoConnectSSH {
                 await model.routes.autoConnectIfNeeded()
             }
-            model.refreshGoogleAvatarIfNeeded()
             model.ensureStartPageLogos()
         }
         .onChange(of: model.routes.socksPort) { _, port in
-            model.refreshGoogleAvatarIfNeeded()
             model.ensureStartPageLogos()
             if port != nil {
                 model.loadPendingRestoredTab()
@@ -124,15 +136,9 @@ struct BrowserChrome: View {
             if ready { model.loadPendingRestoredTab() }
         }
         .onChange(of: model.routes.mode) { _, _ in
-            model.refreshGoogleAvatarIfNeeded()
             model.ensureStartPageLogos()
             if !model.activeTab.isStartPage, model.proxyReady {
                 model.issue(.reload)
-            }
-        }
-        .onChange(of: model.googleAccount.isSignedIn) { _, signed in
-            if signed {
-                model.refreshGoogleAvatarIfNeeded()
             }
         }
         .onChange(of: model.activeTabID) { _, _ in
@@ -141,7 +147,10 @@ struct BrowserChrome: View {
             addressFocused = false
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .active else { return }
+            guard phase == .active else {
+                model.agent.flushSession()
+                return
+            }
             Task {
                 await model.routes.resumeIfNeeded()
                 if model.prefs.autoConnectSSH {
@@ -183,13 +192,6 @@ struct BrowserChrome: View {
                 addressCapsule
                     .frame(maxWidth: .infinity)
                 agentChromeButton
-                Button {
-                    model.showGoogleAccount = true
-                } label: {
-                    GoogleAvatarView(account: model.googleAccount, size: 30)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(model.googleAccount.isSignedIn ? model.googleAccount.statusTitle : "谷歌账号")
             }
             .padding(.horizontal, 12)
             .padding(.top, 10)
@@ -215,7 +217,7 @@ struct BrowserChrome: View {
         HStack(spacing: 8) {
             Image(systemName: "wifi.exclamationmark")
                 .font(.caption2.weight(.semibold))
-            Text(model.routes.isConnecting ? "代理重连中，当前显示的是断开前的内容" : "代理未就绪，当前显示的是断开前的内容")
+            Text(model.routes.isConnecting ? "正在连接服务器，当前显示的是断开前的内容" : "线路未就绪，当前显示的是断开前的内容")
                 .font(.caption)
                 .lineLimit(1)
             Spacer(minLength: 4)
@@ -241,17 +243,21 @@ struct BrowserChrome: View {
     }
 
     private var agentChromeButton: some View {
-        Button {
-            model.showAgent = true
-        } label: {
-            Image(systemName: "sparkles")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 30, height: 30)
-                .background(Color(.secondarySystemBackground), in: Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("智能体")
+        Image(systemName: "sparkles")
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(.primary)
+            .frame(width: 32, height: 32)
+            .background(Color(.secondarySystemBackground), in: Circle())
+            .contentShape(Circle())
+            .onTapGesture {
+                model.showAgent = true
+            }
+            .onLongPressGesture(minimumDuration: 0.45) {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                model.startVoiceConversation()
+            }
+            .accessibilityLabel("智能体，轻点聊天，长按语音")
+            .accessibilityAddTraits(.isButton)
     }
 
     private var addressCapsule: some View {
@@ -436,13 +442,17 @@ struct BrowserChrome: View {
                     Label("分享链接", systemImage: "square.and.arrow.up")
                 }
                 .disabled(model.activeTab.isStartPage)
+                Divider()
+                Button { model.showBookmarks = true } label: { Label("书签", systemImage: "bookmark") }
+                Button { model.showHistory = true } label: { Label("历史记录", systemImage: "clock") }
+                Button { model.showDownloads = true } label: { Label("下载内容", systemImage: "arrow.down.circle") }
                 if let action = siteRouteAction {
                     Divider()
                     Button {
                         toggleSiteRoute()
                     } label: {
                         Label(
-                            action == .proxy ? "当前网站改为直连" : "当前网站改为走 SSH",
+                            action == .proxy ? "当前网站改为直连" : "当前网站改为走服务器",
                             systemImage: action == .proxy ? "arrow.triangle.branch" : "shield.lefthalf.filled"
                         )
                     }
@@ -501,7 +511,7 @@ struct BrowserChrome: View {
         guard let host = model.activeTab.url.host, !host.isEmpty else { return }
         let next: SmartRouteAction = model.routes.action(for: host) == .proxy ? .direct : .proxy
         model.routes.setRule(host: host, action: next)
-        model.flash(next == .proxy ? "\(host) 已改为走 SSH" : "\(host) 已改为直连", good: true)
+        model.flash(next == .proxy ? "\(host) 已改为走服务器" : "\(host) 已改为直连", good: true)
         if model.proxyReady {
             model.issue(.reload)
         }
@@ -578,7 +588,7 @@ struct BrowserChrome: View {
                 .onTapGesture { closeSidebar() }
                 .transition(.opacity)
 
-            SidebarView(googleAccount: model.googleAccount, onClose: closeSidebar)
+            SidebarView(onClose: closeSidebar)
                 .transition(.move(edge: .leading))
         }
     }
@@ -597,67 +607,65 @@ struct BrowserChrome: View {
         }
     }
 
-    private var proxyNotReadyOverlay: some View {
-        VStack(spacing: 12) {
-            Text(model.routes.isConnecting ? "正在连接代理…" : "代理还没有就绪")
+    /// 线路未就绪时的页内状态，不再用浮动弹窗。
+    private var routeWaitingView: some View {
+        VStack(spacing: 14) {
+            ProgressView()
+                .controlSize(.large)
+            Text(model.routes.isConnecting ? "正在连接服务器…" : "线路还没有就绪")
                 .font(.headline)
-            Text(model.routes.blockedReason)
+            Text(model.routes.blockedReason.isEmpty ? model.routes.status : model.routes.blockedReason)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Text(model.routes.status)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            HStack(spacing: 10) {
-                if model.routes.mode == .ssh || model.routes.mode == .smart {
-                    if model.routes.isConnecting {
-                        Button {
-                            model.routes.disconnect()
-                        } label: {
-                            Label("停止连接", systemImage: "stop.fill")
-                        }
-                        .buttonStyle(.bordered)
-                    } else {
-                        Button {
-                            Task { await model.routes.retryNow() }
-                        } label: {
-                            Label("重新连接", systemImage: "arrow.clockwise")
-                        }
-                        .buttonStyle(.borderedProminent)
+                .padding(.horizontal, 28)
+            HStack(spacing: 12) {
+                if model.routes.isConnecting {
+                    Button("停止连接") {
+                        model.routes.disconnect()
                     }
+                    .buttonStyle(.bordered)
+                } else if model.routes.mode != .direct {
+                    Button("重试") {
+                        Task { await model.routes.retryNow() }
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
-                Button("打开代理设置") {
-                    model.showSettings = true
+                Button("线路设置") {
+                    model.showRouteSettings = true
                 }
                 .buttonStyle(.bordered)
             }
         }
-        .padding(20)
-        .frame(maxWidth: 340)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemBackground))
     }
 
-    private func statusOverlay(title: String, message: String, retry: Bool = false) -> some View {
-        VStack(spacing: 12) {
-            Text(title)
+    private func webErrorView(_ message: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "exclamationmark.icloud")
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(.secondary)
+            Text("网页没有打开")
                 .font(.headline)
             Text(message)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            if retry {
+                .padding(.horizontal, 32)
+            HStack(spacing: 12) {
                 Button("重新打开") {
                     model.issue(.reload)
                 }
                 .buttonStyle(.borderedProminent)
+                Button("线路设置") {
+                    model.showRouteSettings = true
+                }
+                .buttonStyle(.bordered)
             }
         }
-        .padding(20)
-        .frame(maxWidth: 320)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemBackground))
     }
 
     private func handle(_ event: BrowserWebView.WebViewEvent, tabID: UUID) {
@@ -706,14 +714,11 @@ struct BrowserChrome: View {
             model.updateTab(id: tabID) { $0.snapshotJPEG = data }
         case .openURL(let url, let newTab):
             model.openURL(url, inNewTab: newTab)
-        case .googleIdentity(let email, let avatarDataURL):
-            Task {
-                await model.googleAccount.refreshFromCookies()
-                model.googleAccount.adoptIdentityHint(email)
-                model.googleAccount.adoptAvatarDataURL(avatarDataURL)
-            }
         case .pageContext(let title, let url, let text):
             model.fulfillPageContext(title: title, url: url, text: text)
+        case .googleIdentity:
+            // 账号集成已移除，网页登录仍按普通网站处理。
+            break
         }
     }
 }
@@ -785,23 +790,21 @@ struct StartPageView: View {
                         .accessibilityLabel("打开侧边栏")
 
                         Spacer()
-                        Button {
-                            model.showAgent = true
-                        } label: {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(primaryText)
-                                .frame(width: 34, height: 34)
-                                .background(.ultraThinMaterial, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("智能体")
-                        Button {
-                            model.showGoogleAccount = true
-                        } label: {
-                            GoogleAvatarView(account: model.googleAccount)
-                        }
-                        .buttonStyle(.plain)
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(primaryText)
+                            .frame(width: 34, height: 34)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .contentShape(Circle())
+                            .onTapGesture {
+                                model.showAgent = true
+                            }
+                            .onLongPressGesture(minimumDuration: 0.45) {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                model.startVoiceConversation()
+                            }
+                            .accessibilityLabel("智能体，轻点聊天，长按语音")
+                            .accessibilityAddTraits(.isButton)
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
@@ -1046,101 +1049,6 @@ private struct StartPageClock: View {
         return f.string(from: now)
     }
 }
-
-struct GoogleAvatarView: View {
-    @ObservedObject var account: GoogleAccountStore
-    var size: CGFloat = 34
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(account.isSignedIn ? Color.accentColor.opacity(0.9) : Color(.tertiarySystemFill))
-                .frame(width: size, height: size)
-            if account.isSignedIn, let image = account.avatarImage {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: size, height: size)
-                    .clipShape(Circle())
-            } else if account.isSignedIn {
-                Text(account.avatarText)
-                    .font(.system(size: size * 0.42, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-            } else {
-                Image(systemName: "person.fill")
-                    .font(.system(size: size * 0.42, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .overlay(Circle().stroke(Color.primary.opacity(0.08), lineWidth: 1))
-        .accessibilityLabel(account.isSignedIn ? account.statusTitle : "谷歌账号")
-    }
-}
-
-struct GoogleAccountSheet: View {
-    @EnvironmentObject private var model: BrowserModel
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    HStack(spacing: 14) {
-                        GoogleAvatarView(account: model.googleAccount, size: 48)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(model.googleAccount.statusTitle)
-                                .font(.headline)
-                            Text(model.googleAccount.isSignedIn
-                                 ? "此浏览器里的谷歌网页已登录。不是官方 Chrome 同步。"
-                                 : "登录后可在本应用内使用谷歌网页服务。")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-
-                Section {
-                    Button("登录 / 管理账号") {
-                        dismiss()
-                        model.openGoogleSignIn()
-                    }
-                    if model.googleAccount.isSignedIn {
-                        Button("打开 Gmail") {
-                            dismiss()
-                            model.openGmail()
-                        }
-                        Button("打开 Google 账号主页") {
-                            dismiss()
-                            model.openGoogleManage()
-                        }
-                        Button("退出此浏览器的谷歌登录", role: .destructive) {
-                            Task {
-                                await model.googleAccount.signOutWebSession()
-                                model.flash("已退出谷歌网页登录", good: true)
-                            }
-                        }
-                    }
-                } footer: {
-                    Text("会在应用内打开 Google 自己的网页（登录页 / Gmail），走当前线路。未签名安装没有系统推送权限，这里不会做邮件推送或后台未读轮询。澜览不会收集谷歌密码，也不会接入 Chrome 同步。")
-                }
-            }
-            .navigationTitle("谷歌账号")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("完成") { dismiss() }
-                }
-            }
-            .task {
-                await model.googleAccount.refreshFromCookies()
-                model.refreshGoogleAvatarIfNeeded()
-            }
-        }
-        .preferredColorScheme(model.preferredColorScheme)
-    }
-}
-
 
 private struct ShareBox: Identifiable {
     let url: URL

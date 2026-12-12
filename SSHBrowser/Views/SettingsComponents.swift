@@ -189,12 +189,6 @@ struct ClearBrowsingDataSettingsView: View {
             model.history.clear()
         }
         await BrowsingDataCleaner.clear(history: model.history, cookies: clearCookies, cache: clearCache)
-        if clearCookies {
-            await model.googleAccount.refreshFromCookies()
-            if !model.googleAccount.isSignedIn {
-                model.googleAccount.clearLocalIdentity()
-            }
-        }
         model.flash("已清除所选数据", good: true)
     }
 }

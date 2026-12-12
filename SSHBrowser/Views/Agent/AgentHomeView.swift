@@ -17,8 +17,9 @@ struct AgentHomeView: View {
                     profileRow
                     newChatRow
 
-                    if !agent.messages.isEmpty {
-                        recentRow
+                    if !agent.sessionList.isEmpty {
+                        sectionTitle("最近")
+                        sessionList
                     }
 
                     sectionTitle("管理")
@@ -61,10 +62,7 @@ struct AgentHomeView: View {
             AgentPersonaSettingsView()
         } label: {
             HStack(spacing: 12) {
-                Text(profiles.active.emoji)
-                    .font(.system(size: 24))
-                    .frame(width: 46, height: 46)
-                    .background(Color.primary.opacity(0.05), in: Circle())
+                AgentAvatarView(profile: profiles.active, size: 46)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(profiles.active.name)
@@ -135,43 +133,67 @@ struct AgentHomeView: View {
         .buttonStyle(.plain)
     }
 
-    private var recentRow: some View {
-        Button {
-            goChat = true
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 36, height: 36)
-                    .background(Color.primary.opacity(0.05), in: Circle())
+    private var sessionList: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(agent.sessionList.prefix(8))) { session in
+                Button {
+                    agent.selectSession(session.id)
+                    goChat = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "bubble.left.and.bubble.right")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, height: 34)
+                            .background(Color.primary.opacity(0.05), in: Circle())
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("继续上次对话")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                    Text(lastUserMessage)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(session.title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(relativeDate(session.updatedAt))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+                        Text("\(session.messages.count)")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .swipeActions {
+                    Button(role: .destructive) {
+                        agent.deleteSession(session.id)
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
                 }
 
-                Spacer()
-                Text("\(agent.messages.count) 条")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                if session.id != agent.sessionList.prefix(8).last?.id {
+                    Divider().padding(.leading, 60)
+                }
             }
-            .padding(12)
-            .background(
-                Color.primary.opacity(0.035),
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-            )
         }
-        .buttonStyle(.plain)
+        .background(
+            Color.primary.opacity(0.035),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
+        )
     }
 
-    private var lastUserMessage: String {
-        agent.messages.last(where: { $0.role == .user })?.text ?? "继续当前对话"
+    private func relativeDate(_ date: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: date, relativeTo: Date())
     }
 
     // MARK: - 管理
@@ -263,7 +285,7 @@ struct AgentHomeView: View {
     }
 
     private func startNewChat() {
-        agent.clearConversation()
+        agent.startNewSession()
         goChat = true
     }
 }

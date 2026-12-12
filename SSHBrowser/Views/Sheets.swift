@@ -338,7 +338,6 @@ struct SettingsSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    accountGroup
                     networkGroup
                     agentGroup
                     browsingGroup
@@ -361,57 +360,11 @@ struct SettingsSheet: View {
         .preferredColorScheme(model.preferredColorScheme)
     }
 
-    // MARK: - 账号
-
-    private var accountGroup: some View {
-        SettingsGroup("账号") {
-            HStack(spacing: 12) {
-                GoogleAvatarView(account: model.googleAccount, size: 38)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.googleAccount.statusTitle)
-                        .font(.body)
-                    Text("网页登录 · 非 Chrome 同步")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 6)
-                Button(model.googleAccount.isSignedIn ? "管理" : "登录") {
-                    dismiss()
-                    model.openGoogleSignIn()
-                }
-                .font(.subheadline.weight(.medium))
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-
-            if model.googleAccount.isSignedIn {
-                SettingsRowDivider()
-                Button {
-                    Task {
-                        await model.googleAccount.signOutWebSession()
-                        model.flash("已退出谷歌网页登录", good: true)
-                    }
-                } label: {
-                    HStack {
-                        SettingsIcon(systemName: "rectangle.portrait.and.arrow.right")
-                        Text("退出谷歌网页登录")
-                            .foregroundStyle(.red)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
     // MARK: - 网络
 
     private var networkGroup: some View {
-        SettingsGroup("网络与线路") {
-            SettingsNavRow("network", "代理", detail: routes.modeSummary) {
+        SettingsGroup("服务器与线路") {
+            SettingsNavRow("network", "线路与服务器", detail: routes.modeSummary) {
                 ProxySettingsView()
                     .environmentObject(model)
             }
@@ -585,7 +538,7 @@ struct SettingsSheet: View {
                 }
             }
 
-            Text("澜览只代理自己的网页流量，不是系统 VPN。广告拦截和网页翻译都在本机完成。")
+            Text("澜览只处理自己的网页流量，不是系统 VPN。广告拦截和网页翻译都在本机完成。")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)
@@ -725,7 +678,7 @@ struct ProxySettingsView: View {
                         .multilineTextAlignment(.trailing)
                 }
             } header: {
-                Text("代理方式")
+                Text("线路方式")
             }
 
             if routes.mode == .smart {
@@ -735,7 +688,7 @@ struct ProxySettingsView: View {
                         set: { routes.smartPresetEnabled = $0 }
                     )) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("内置预设：国内直连、其余走 SSH")
+                            Text("内置预设：国内直连、其余走服务器")
                             Text("\(BuiltinRoutes.count) 个常见国内域名")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -758,12 +711,12 @@ struct ProxySettingsView: View {
                         }
                     }
                 } header: {
-                    Text("智能分流")
+                    Text("规则分流")
                 } footer: {
                     if routes.smartPresetEnabled {
-                        Text("内置列表里的国内域名直连，其余走 SSH。下面的手动规则排在预设前面，可以单独把某个域名改成直连或走 SSH。")
+                        Text("内置列表里的国内域名直连，其余走服务器。下面的手动规则排在预设前面，可以单独把某个域名改成直连或走服务器。")
                     } else {
-                        Text("没有命中下面任何规则时使用默认动作。「走 SSH」的域名在 SSH 未连接时会失败，不会偷偷直连。")
+                        Text("没有命中下面任何规则时使用默认动作。「走服务器」的域名在服务器未连接时会失败，不会偷偷直连。")
                     }
                 }
 
@@ -839,13 +792,13 @@ struct ProxySettingsView: View {
                         }
                     }
                 } header: {
-                    Text(routes.mode == .smart ? "智能分流 · SSH" : "我的 SSH")
+                    Text(routes.mode == .smart ? "规则分流 · 服务器" : "我的服务器")
                 } footer: {
-                    Text("应用内本地 SOCKS，不是系统 VPN。首次连接会记录 SSH 主机指纹，之后自动比对。密码和私钥保存在本机钥匙串。")
+                    Text("应用内本地转发，不是系统 VPN。首次连接会记录服务器主机指纹，之后自动比对。密码和私钥保存在本机钥匙串。")
                 }
             }
         }
-        .navigationTitle("代理")
+        .navigationTitle("服务器与线路")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
