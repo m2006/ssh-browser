@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 
 /// 快捷面板和全屏聊天页共用的对话内容。
 struct AgentChatContentView: View {
+    /// 从侧边栏进入时默认不附带当前页面，避免把「聊天页」做成网页侧栏。
+    var attachPageByDefault: Bool
     @EnvironmentObject private var model: BrowserModel
     @EnvironmentObject private var agent: AgentStore
     @EnvironmentObject private var profiles: AgentProfileStore
@@ -19,11 +21,16 @@ struct AgentChatContentView: View {
     @State private var showFiles = false
     @State private var attachError: String?
     @State private var showVoice = false
+    @State private var includePageContext: Bool
+
+    init(attachPageByDefault: Bool = true) {
+        self.attachPageByDefault = attachPageByDefault
+        _includePageContext = State(initialValue: attachPageByDefault)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             transcript
-            Divider()
             composer
         }
         .background(Color(.systemBackground))
@@ -88,9 +95,7 @@ struct AgentChatContentView: View {
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    contextCard
-
+                LazyVStack(alignment: .leading, spacing: 18) {
                     if agent.messages.isEmpty {
                         emptyState
                     } else {
@@ -112,8 +117,9 @@ struct AgentChatContentView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
-                .padding(.bottom, 18)
+                .padding(.bottom, 20)
             }
+            .scrollDismissesKeyboard(.interactively)
             .onChange(of: agent.messages) { _, messages in
                 guard let last = messages.last?.id else { return }
                 proxy.scrollTo(last, anchor: .bottom)
@@ -126,116 +132,101 @@ struct AgentChatContentView: View {
         }
     }
 
-    private var contextCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: model.activeTab.isStartPage ? "rectangle.on.rectangle" : "globe")
-                    .font(.caption2.weight(.semibold))
-                Text("当前页面")
-                    .font(.caption.weight(.semibold))
-                Spacer(minLength: 6)
-                if !model.proxyReady {
-                    Label("线路未就绪", systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.orange)
-                }
-            }
-            .foregroundStyle(.secondary)
-
-            Text(pageTitle)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(2)
-
-            if let url = pageContext.url {
-                Text(url.absoluteString)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            if !agent.isConfigured {
-                Divider().padding(.vertical, 2)
-                Label("还没有配置接口，到设置 → 智能体填写地址、密钥和模型名。", systemImage: "key")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            Color(.secondarySystemBackground),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
-    }
-
-    private var pageTitle: String {
-        if !pageContext.title.isEmpty { return pageContext.title }
-        return model.activeTab.isStartPage ? "新标签页" : "网页"
-    }
-
     private var emptyState: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
+        VStack(spacing: 16) {
+            Spacer(minLength: 28)
+
+            VStack(spacing: 10) {
                 Text(profiles.active.emoji)
-                    .font(.system(size: 30))
-                    .frame(width: 52, height: 52)
-                    .background(Color.primary.opacity(0.06), in: Circle())
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(profiles.active.name)
-                        .font(.headline)
-                    Text(profiles.active.role)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
+                    .font(.system(size: 40))
+                    .frame(width: 76, height: 76)
+                    .background(Color.primary.opacity(0.05), in: Circle())
+
+                Text("有什么可以帮你？")
+                    .font(.title3.weight(.semibold))
+
+                Text("我是 \(profiles.active.name)，\(profiles.active.role)。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
+            .frame(maxWidth: .infinity)
 
-            Text("可以直接问当前网页，也可以让我搜索、打开网址或整理页面内容。")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            VStack(alignment: .leading, spacing: 8) {
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                spacing: 10
+            ) {
                 ForEach(suggestions, id: \.self) { suggestion in
                     Button {
                         send(suggestion)
                     } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "sparkle")
+                        VStack(alignment: .leading, spacing: 6) {
+                            Image(systemName: suggestionIcon(suggestion))
                                 .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
                             Text(suggestion)
-                                .font(.subheadline)
-                            Spacer(minLength: 4)
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.tertiary)
+                                .font(.footnote)
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(2)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, minHeight: 72, alignment: .topLeading)
                         .background(
-                            Color.primary.opacity(0.04),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            Color.primary.opacity(0.035),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
                         )
                     }
                     .buttonStyle(.plain)
                     .disabled(agent.isBusy || !agent.isConfigured)
                 }
             }
+            .padding(.top, 2)
+
+            if !agent.isConfigured {
+                Label("先到设置 → 智能体填写接口和密钥", systemImage: "key")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
+            Spacer(minLength: 20)
         }
-        .padding(.top, 10)
+        .frame(maxWidth: .infinity)
     }
 
     private var suggestions: [String] {
         if model.activeTab.isStartPage {
-            return ["介绍一下澜览能做什么", "帮我查一下资料", "推荐几个适合我的用法"]
+            return ["介绍澜览能做什么", "帮我查资料", "推荐使用方式", "整理一个网页"]
         }
-        return ["总结当前页面", "这个页面怎么用？", "提取页面里的重点"]
+        return ["总结当前页面", "提取页面重点", "这个页面怎么用", "帮我搜索"]
+    }
+
+    private func suggestionIcon(_ text: String) -> String {
+        if text.contains("总结") || text.contains("提取") { return "text.alignleft" }
+        if text.contains("搜索") || text.contains("查") { return "magnifyingglass" }
+        if text.contains("页面") || text.contains("网页") { return "globe" }
+        return "sparkles"
     }
 
     // MARK: - 输入
 
+    private var hasRealPage: Bool {
+        !model.activeTab.isStartPage
+    }
+
     private var composer: some View {
         VStack(spacing: 8) {
+            if hasRealPage {
+                HStack {
+                    Spacer()
+                    contextChip
+                }
+            }
+
             if !drafts.isEmpty {
                 attachmentStrip
             }
@@ -253,23 +244,24 @@ struct AgentChatContentView: View {
                         Label("文件", systemImage: "doc")
                     }
                 } label: {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 27))
-                        .symbolRenderingMode(.hierarchical)
+                    Image(systemName: "plus")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.secondary)
                         .frame(width: 34, height: 34)
+                        .background(Color.primary.opacity(0.06), in: Circle())
                 }
                 .accessibilityLabel("添加附件")
                 .disabled(agent.isBusy)
 
-                TextField("问智能体…", text: $draft, axis: .vertical)
+                TextField("问 \(profiles.active.name)…", text: $draft, axis: .vertical)
                     .lineLimit(1...5)
                     .textInputAutocapitalization(.sentences)
                     .focused($inputFocused)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
+                    .padding(.vertical, 9)
                     .background(
                         Color(.secondarySystemBackground),
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        in: RoundedRectangle(cornerRadius: 20, style: .continuous)
                     )
                     .disabled(agent.isBusy)
 
@@ -295,9 +287,58 @@ struct AgentChatContentView: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(.bar)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        .background(Color(.systemBackground))
+        .overlay(alignment: .top) {
+            Divider()
+        }
+    }
+
+    private var contextChip: some View {
+        Group {
+            if includePageContext {
+                HStack(spacing: 5) {
+                    Image(systemName: "globe")
+                        .font(.caption2.weight(.semibold))
+                    Text(hostLabel)
+                        .font(.caption)
+                        .lineLimit(1)
+                    Button {
+                        includePageContext = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2.weight(.bold))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("不附带当前页面")
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.primary.opacity(0.05), in: Capsule())
+            } else {
+                Button {
+                    includePageContext = true
+                } label: {
+                    Label("附带当前页面", systemImage: "plus.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.primary.opacity(0.05), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var hostLabel: String {
+        if let host = model.activeTab.url.host, !host.isEmpty {
+            return host
+        }
+        return "当前页面"
     }
 
     private var attachmentStrip: some View {
@@ -372,13 +413,15 @@ struct AgentChatContentView: View {
             )
             await agent.send(
                 userText: prompt,
-                page: pageContext,
+                page: includePageContext && hasRealPage
+                    ? pageContext
+                    : AgentPageContext(title: "", url: nil, text: ""),
                 profile: profiles.active,
                 memoryLines: memoryLines,
                 attachments: payloads,
                 proxySpec: model.activeProxySpec,
                 proxyExpected: model.proxyExpected,
-                proxyReady: model.proxyReady,
+                proxyReady: model.routes.isReady(for: model.activeTab.url.host),
                 perform: { action in
                     await model.performAgentAction(action)
                 }
@@ -488,82 +531,75 @@ private struct AgentMessageRow: View {
     let message: AgentChatMessage
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            if message.role == .user { Spacer(minLength: 36) }
+        switch message.role {
+        case .user:
+            HStack {
+                Spacer(minLength: 44)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(message.text)
+                        .font(.body)
+                        .foregroundStyle(.white)
+                        .textSelection(.enabled)
 
-            if message.role != .user {
-                Text(roleIcon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(width: 28, height: 28)
-                    .background(Color.primary.opacity(0.06), in: Circle())
-                    .opacity(message.role == .systemNote ? 0 : 1)
+                    if !message.attachments.isEmpty {
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(message.attachments) { item in
+                                Label(item.name, systemImage: item.icon)
+                                    .font(.caption2)
+                                    .lineLimit(1)
+                                    .opacity(0.9)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
 
+        case .assistant:
             VStack(alignment: .leading, spacing: 8) {
-                if message.role == .assistant, !message.reasoning.isEmpty {
+                if !message.reasoning.isEmpty {
                     AgentReasoningPanel(
                         text: message.reasoning,
                         streaming: message.isStreaming && message.text.isEmpty
                     )
                 }
 
-                if message.role == .assistant {
-                    if message.text.isEmpty && message.isStreaming {
-                        Text("…")
-                            .font(.body)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        AgentMarkdownView(text: message.text)
-                    }
-                    if message.isStreaming {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.mini)
-                            Text("输出中…")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    if message.failed {
-                        Label("这次没有完整回复", systemImage: "exclamationmark.triangle")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-                } else {
-                    Text(message.text)
+                if message.text.isEmpty && message.isStreaming {
+                    Text("…")
                         .font(.body)
-                        .foregroundStyle(message.role == .user ? .white : .primary)
-                        .textSelection(.enabled)
+                        .foregroundStyle(.secondary)
+                } else {
+                    AgentMarkdownView(text: message.text)
+                }
 
-                    if !message.attachments.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(message.attachments) { item in
-                                Label(item.name, systemImage: item.icon)
-                                    .font(.caption2)
-                                    .lineLimit(1)
-                                    .opacity(message.role == .user ? 0.9 : 1)
-                            }
-                        }
+                if message.isStreaming {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("输出中…")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                 }
+                if message.failed {
+                    Label("这次没有完整回复", systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(bubbleBackground, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .frame(maxWidth: message.role == .user ? 300 : 560, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            if message.role != .user { Spacer(minLength: 8) }
-        }
-    }
-
-    private var roleIcon: String {
-        message.role == .systemNote ? "info.circle" : "sparkles"
-    }
-
-    private var bubbleBackground: Color {
-        switch message.role {
-        case .user: return Color.accentColor
-        case .assistant: return Color(.secondarySystemBackground)
-        case .systemNote: return Color.orange.opacity(0.12)
+        case .systemNote:
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "info.circle")
+                    .font(.caption)
+                Text(message.text)
+                    .font(.footnote)
+                    .textSelection(.enabled)
+            }
+            .foregroundStyle(.secondary)
+            .padding(.vertical, 2)
         }
     }
 }

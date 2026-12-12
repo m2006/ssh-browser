@@ -306,6 +306,8 @@ final class BrowserModel: ObservableObject {
         guard let id = pendingInitialLoadTabID,
               let index = tabs.firstIndex(where: { $0.id == id }),
               tabs[index].needsLoad else { return }
+        // 需要走 SSH 的页面等线路真的可用再加载，避免先失败一次再重试。
+        guard routes.isReady(for: tabs[index].url.host) else { return }
         pendingInitialLoadTabID = nil
         tabs[index].needsLoad = false
         issue(.load(tabs[index].url), tabID: id)
@@ -315,6 +317,7 @@ final class BrowserModel: ObservableObject {
     func retryFailedPageIfNeeded() {
         guard !activeTab.isStartPage else { return }
         guard case .failed = activeTab.phase else { return }
+        guard routes.isReady(for: activeTab.url.host) else { return }
         issue(.load(activeTab.url), tabID: activeTab.id)
     }
 
@@ -349,7 +352,7 @@ final class BrowserModel: ObservableObject {
     func navigate(to url: URL) {
         // Fail closed：线路没就绪时不要先把地址和标题改成目标网址，
         // 更不能悄悄用直连把它打开。
-        guard !(proxyExpected && !proxyReady) else {
+        guard routes.isReady(for: url.host) else {
             flash("线路还没有就绪，等代理连上后再打开。", good: false)
             return
         }
@@ -366,7 +369,7 @@ final class BrowserModel: ObservableObject {
     }
 
     func openURL(_ url: URL, inNewTab: Bool = false, incognito: Bool? = nil) {
-        guard !(proxyExpected && !proxyReady) else {
+        guard routes.isReady(for: url.host) else {
             flash("线路还没有就绪，等代理连上后再打开。", good: false)
             return
         }

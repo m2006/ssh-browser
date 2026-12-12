@@ -253,7 +253,7 @@ struct AgentVoiceView: View {
                 memoryLines: memoryLines,
                 proxySpec: model.activeProxySpec,
                 proxyExpected: model.proxyExpected,
-                proxyReady: model.proxyReady,
+                proxyReady: model.routes.isReady(for: model.activeTab.url.host),
                 perform: { action in
                     await model.performAgentAction(action)
                 }

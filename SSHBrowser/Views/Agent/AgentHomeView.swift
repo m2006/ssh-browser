@@ -13,20 +13,23 @@ struct AgentHomeView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 18) {
-                    profileCard
-                    newChatCard
+                VStack(alignment: .leading, spacing: 14) {
+                    profileRow
+                    newChatRow
+
                     if !agent.messages.isEmpty {
-                        recentConversationCard
+                        recentRow
                     }
-                    managementSection
+
+                    sectionTitle("管理")
+                    managementCard
                     privacyNote
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 12)
+                .padding(.top, 8)
                 .padding(.bottom, 28)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(Color(.systemBackground))
             .navigationTitle("智能体")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -34,26 +37,16 @@ struct AgentHomeView: View {
                     Button("完成") { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            startNewChat()
-                        } label: {
-                            Label("新对话", systemImage: "square.and.pencil")
-                        }
-                        Button {
-                            agent.clearConversation()
-                            model.flash("已清空对话", good: true)
-                        } label: {
-                            Label("清空当前对话", systemImage: "trash")
-                        }
+                    Button {
+                        startNewChat()
                     } label: {
-                        Image(systemName: "ellipsis.circle")
+                        Image(systemName: "square.and.pencil")
                     }
-                    .accessibilityLabel("更多")
+                    .accessibilityLabel("新对话")
                 }
             }
             .navigationDestination(isPresented: $goChat) {
-                AgentChatContentView()
+                AgentChatContentView(attachPageByDefault: false)
                     .navigationTitle(profiles.active.name)
                     .navigationBarTitleDisplayMode(.inline)
             }
@@ -63,19 +56,19 @@ struct AgentHomeView: View {
 
     // MARK: - 人格
 
-    private var profileCard: some View {
+    private var profileRow: some View {
         NavigationLink {
             AgentPersonaSettingsView()
         } label: {
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
                 Text(profiles.active.emoji)
-                    .font(.system(size: 30))
-                    .frame(width: 56, height: 56)
-                    .background(Color.accentColor.opacity(0.14), in: Circle())
+                    .font(.system(size: 24))
+                    .frame(width: 46, height: 46)
+                    .background(Color.primary.opacity(0.05), in: Circle())
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(profiles.active.name)
-                        .font(.title3.weight(.semibold))
+                        .font(.headline)
                         .foregroundStyle(.primary)
                     Text(profiles.active.role)
                         .font(.subheadline)
@@ -91,74 +84,87 @@ struct AgentHomeView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
-            .padding(16)
+            .padding(14)
             .background(
-                Color(.secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                Color.primary.opacity(0.035),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
             )
         }
         .buttonStyle(.plain)
     }
 
-    // MARK: - 新对话 / 最近对话
-
-    private var newChatCard: some View {
+    private var newChatRow: some View {
         Button {
             startNewChat()
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "plus.bubble.fill")
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 36, height: 36)
+                    .background(Color.accentColor.opacity(0.12), in: Circle())
+
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("开始新对话")
+                    Text("新对话")
                         .font(.headline)
-                    Text("带上当前网页上下文")
+                        .foregroundStyle(.primary)
+                    Text("可选附带当前网页")
                         .font(.caption)
-                        .opacity(0.85)
+                        .foregroundStyle(.secondary)
                 }
+
                 Spacer()
                 Image(systemName: "arrow.right")
-                    .font(.subheadline.weight(.semibold))
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             }
-            .foregroundStyle(.white)
-            .padding(16)
+            .padding(14)
             .background(
-                LinearGradient(
-                    colors: [Color.accentColor, Color.accentColor.opacity(0.78)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                Color.primary.opacity(0.035),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
             )
         }
         .buttonStyle(.plain)
     }
 
-    private var recentConversationCard: some View {
+    private var recentRow: some View {
         Button {
             goChat = true
         } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Label("继续上次对话", systemImage: "clock.arrow.circlepath")
-                        .font(.caption.weight(.semibold))
+            HStack(spacing: 12) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 36, height: 36)
+                    .background(Color.primary.opacity(0.05), in: Circle())
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("继续上次对话")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Text(lastUserMessage)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("\(agent.messages.count) 条")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
                 }
-                Text(lastUserMessage)
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+
+                Spacer()
+                Text("\(agent.messages.count) 条")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
             .background(
-                Color(.secondarySystemGroupedBackground),
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                Color.primary.opacity(0.035),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
             )
         }
         .buttonStyle(.plain)
@@ -170,7 +176,15 @@ struct AgentHomeView: View {
 
     // MARK: - 管理
 
-    private var managementSection: some View {
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.top, 6)
+            .padding(.leading, 4)
+    }
+
+    private var managementCard: some View {
         VStack(spacing: 0) {
             NavigationLink {
                 AgentMemorySettingsView()
@@ -178,7 +192,7 @@ struct AgentHomeView: View {
                 managementRow(
                     icon: "brain",
                     title: "记忆",
-                    detail: memory.items.isEmpty ? "还没有记忆" : "\(memory.items.count) 条"
+                    detail: memory.items.isEmpty ? "还没有" : "\(memory.items.count) 条"
                 )
             }
             Divider().padding(.leading, 52)
@@ -206,8 +220,12 @@ struct AgentHomeView: View {
             }
         }
         .background(
-            Color(.secondarySystemGroupedBackground),
+            Color.primary.opacity(0.035),
             in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
         )
     }
 
@@ -215,8 +233,9 @@ struct AgentHomeView: View {
         HStack(spacing: 12) {
             Image(systemName: icon)
                 .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
                 .frame(width: 28, height: 28)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             Text(title)
                 .font(.body)
                 .foregroundStyle(.primary)
@@ -229,15 +248,17 @@ struct AgentHomeView: View {
                 .foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.vertical, 11)
         .contentShape(Rectangle())
     }
 
     private var privacyNote: some View {
-        Text("智能体只会读取当前网页和对话内容；接口密钥保存在本机钥匙串。记忆可以随时编辑或删除。")
+        Text("智能体只会读取当前网页和对话内容；接口密钥保存在本机钥匙串。")
             .font(.caption2)
             .foregroundStyle(.tertiary)
             .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 8)
             .padding(.horizontal, 8)
     }
 

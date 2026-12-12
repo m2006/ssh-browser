@@ -194,6 +194,25 @@ final class RouteCenter: ObservableObject {
         modeWantsSSH && socksPort == nil
     }
 
+    /// 某个 host 现在能不能真正打开（智能分流下直连域名不依赖 SSH）。
+    func isReady(for host: String?) -> Bool {
+        guard proxyReady else { return false }
+        switch mode {
+        case .direct:
+            return true
+        case .ssh:
+            return socksPort != nil
+        case .smart:
+            guard let host, !host.isEmpty else {
+                return socksPort != nil || !smartNeedsSSH
+            }
+            if action(for: host) == .proxy {
+                return socksPort != nil
+            }
+            return true
+        }
+    }
+
     /// 手动规则在前，内置预设在后；同一条规则以手动为准。
     var effectiveSmartRules: [SmartRouteRule] {
         smartPresetEnabled ? smartRules + BuiltinRoutes.rules : smartRules
@@ -836,9 +855,10 @@ final class SSHTunnel: @unchecked Sendable {
         lock.unlock()
         Task {
             do {
-                let target = try await SOCKS5.handshake(connection)
+                let target = try await SOCKS5.readRequest(connection)
                 try await openTunnel(target: target, connection: connection, ssh: ssh)
             } catch {
+                await SOCKS5.reject(connection)
                 connection.cancel()
             }
             lock.lock()
@@ -867,6 +887,8 @@ final class SSHTunnel: @unchecked Sendable {
                 return channel
             }
             resetTimeoutCount()
+            // 通道真的建立了才回 SOCKS 成功，避免浏览器先开始 TLS 再收到失败。
+            try await SOCKS5.succeed(connection)
             pipe.startReading(channel: channel)
         } catch is TunnelTimeout {
             reportTunnelTimeout()
@@ -993,7 +1015,7 @@ private final class TunnelBridge: ChannelInboundHandler {
 }
 
 private enum SOCKS5 {
-    static func handshake(_ connection: NWConnection) async throws -> (String, Int) {
+    static func readRequest(_ connection: NWConnection) async throws -> (String, Int) {
         let hello = try await read(connection, 2)
         guard hello[0] == 5 else { throw SSHTunnelError.message("不是 SOCKS5。") }
         let methods = Int(hello[1])
@@ -1024,8 +1046,16 @@ private enum SOCKS5 {
         }
         let portBytes = try await read(connection, 2)
         let port = Int(portBytes[0]) << 8 | Int(portBytes[1])
-        try await send(connection, Data([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]))
         return (host, port)
+    }
+
+    static func succeed(_ connection: NWConnection) async throws {
+        try await send(connection, Data([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]))
+    }
+
+    static func reject(_ connection: NWConnection) async {
+        try? await send(connection, Data([5, 1, 0, 1, 0, 0, 0, 0, 0, 0]))
+        connection.cancel()
     }
 
     private static func read(_ connection: NWConnection, _ count: Int) async throws -> Data {

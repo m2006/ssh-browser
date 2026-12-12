@@ -11,7 +11,9 @@ struct BrowserChrome: View {
     var body: some View {
         ZStack {
             webStack
-            if !model.proxyReady && !model.activeTab.isStartPage && !model.activeTab.showsContent {
+            if !model.routes.isReady(for: model.activeTab.url.host)
+                && !model.activeTab.isStartPage
+                && !model.activeTab.showsContent {
                 // 页面已经显示出来时，线路抖动不要用全屏遮罩盖住内容，
                 // 只在顶栏下面给一条窄提示；否则会像「网页卡住了」。
                 proxyNotReadyOverlay
@@ -88,6 +90,7 @@ struct BrowserChrome: View {
                 .presentationDetents([.fraction(0.86), .large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(24)
+                .presentationBackground(Color(.systemBackground))
         }
         .fullScreenCover(isPresented: $model.showAgentHome) {
             AgentHomeView()
@@ -112,7 +115,10 @@ struct BrowserChrome: View {
         .onChange(of: model.routes.socksPort) { _, port in
             model.refreshGoogleAvatarIfNeeded()
             model.ensureStartPageLogos()
-            if port != nil { model.retryFailedPageIfNeeded() }
+            if port != nil {
+                model.loadPendingRestoredTab()
+                model.retryFailedPageIfNeeded()
+            }
         }
         .onChange(of: model.routes.proxyReady) { _, ready in
             if ready { model.loadPendingRestoredTab() }
@@ -193,7 +199,7 @@ struct BrowserChrome: View {
                 .environmentObject(model.progress)
                 .frame(height: 2)
 
-            if !model.proxyReady, model.activeTab.showsContent {
+            if !model.routes.isReady(for: model.activeTab.url.host), model.activeTab.showsContent {
                 proxyReconnectStrip
             }
         }

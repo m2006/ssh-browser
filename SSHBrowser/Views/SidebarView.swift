@@ -57,8 +57,7 @@ struct SidebarView: View {
         .frame(width: 300)
         .frame(maxHeight: .infinity, alignment: .top)
         .background {
-            Rectangle()
-                .fill(.regularMaterial)
+            Color(.systemBackground)
                 .ignoresSafeArea()
         }
         .overlay(alignment: .trailing) {

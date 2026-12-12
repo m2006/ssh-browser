@@ -116,7 +116,7 @@ final class SmartProxyRouter: @unchecked Sendable {
                 // WebKit 会预先建立一些只连 TCP、不说话的空闲连接。
                 // 没有超时的话它们会一直占着 Task 和连接表。
                 let target = try await IOTimeout.seconds(10) {
-                    try await SOCKS5Server.handshake(connection)
+                    try await SOCKS5Server.readRequest(connection)
                 }
                 let (rules, defaultAction, upstreamPort) = snapshot()
                 let action = Self.resolve(host: target.host, rules: rules, defaultAction: defaultAction)
@@ -169,7 +169,7 @@ final class SmartProxyRouter: @unchecked Sendable {
 }
 
 private enum SOCKS5Server {
-    static func handshake(_ connection: NWConnection) async throws -> (host: String, port: Int) {
+    static func readRequest(_ connection: NWConnection) async throws -> (host: String, port: Int) {
         let hello = try await NWIO.read(connection, 2)
         guard hello[0] == 5 else { throw SSHTunnelError.message("不是 SOCKS5。") }
         let methods = Int(hello[1])
@@ -200,8 +200,12 @@ private enum SOCKS5Server {
         }
         let portBytes = try await NWIO.read(connection, 2)
         let port = Int(portBytes[0]) << 8 | Int(portBytes[1])
-        try await NWIO.send(connection, Data([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]))
         return (host, port)
+    }
+
+    /// 目标真的连上了，才回 SOCKS 成功。避免浏览器先开始 TLS、随后才收到失败。
+    static func succeed(_ connection: NWConnection) async throws {
+        try await NWIO.send(connection, Data([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]))
     }
 
     /// 回「general failure」，让浏览器立刻知道这条连接不可用。
@@ -242,7 +246,13 @@ private enum Relay {
         }
         let remote = NWConnection(host: NWEndpoint.Host(host), port: endpointPort, using: NetworkTuning.parameters())
         remote.start(queue: .global(qos: .userInitiated))
-        try await NWIO.waitReady(remote)
+        do {
+            try await NWIO.waitReady(remote)
+            try await SOCKS5Server.succeed(client)
+        } catch {
+            await SOCKS5Server.reject(client)
+            throw error
+        }
         await NWIO.bridge(client, remote)
     }
 
@@ -252,8 +262,14 @@ private enum Relay {
         }
         let remote = NWConnection(host: "127.0.0.1", port: localPort, using: NetworkTuning.parameters())
         remote.start(queue: .global(qos: .userInitiated))
-        try await NWIO.waitReady(remote)
-        try await SOCKS5Client.connect(remote, host: host, port: port, username: "", password: "")
+        do {
+            try await NWIO.waitReady(remote)
+            try await SOCKS5Client.connect(remote, host: host, port: port, username: "", password: "")
+            try await SOCKS5Server.succeed(client)
+        } catch {
+            await SOCKS5Server.reject(client)
+            throw error
+        }
         await NWIO.bridge(client, remote)
     }
 }
