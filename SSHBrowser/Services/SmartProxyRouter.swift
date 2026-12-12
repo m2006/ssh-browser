@@ -9,7 +9,7 @@ enum SmartRouteAction: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .direct: return "直连"
-        case .proxy: return "走 SSH"
+        case .proxy: return "走服务器"
         }
     }
 }

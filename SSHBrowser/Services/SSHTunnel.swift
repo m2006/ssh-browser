@@ -14,17 +14,17 @@ enum RouteMode: String, Codable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .direct: return "直连"
-        case .ssh: return "我的 SSH"
-        case .smart: return "智能分流"
+        case .direct: return "本地直连"
+        case .ssh: return "我的服务器"
+        case .smart: return "规则分流"
         }
     }
 
     var detail: String {
         switch self {
         case .direct: return "网页直接走手机网络打开。"
-        case .ssh: return "网页先到你自己的 SSH 服务器，再由它去打开目标网站。这不是系统 VPN。"
-        case .smart: return "按域名规则分流：命中的域名走你的 SSH，其余按默认动作直连或走 SSH。规则应走 SSH 但还没连上时不会偷偷直连。"
+        case .ssh: return "网页先到你自己的服务器，再由它访问目标网站。这不是系统 VPN。"
+        case .smart: return "按域名规则分流：命中的域名走服务器，其余按默认动作直连或走服务器。规则要求走服务器但还没连上时不会偷偷直连。"
         }
     }
 
@@ -262,12 +262,12 @@ final class RouteCenter: ObservableObject {
             return ""
         case .ssh:
             if frontPort == nil {
-                return "本地转发没启动。打开设置 → 代理检查配置，或重新选择一次线路。"
+                return "本地转发没启动。打开设置 → 服务器与线路检查配置，或重新选择一次线路。"
             }
-            return "还没有连上你自己的 SSH 服务器。到设置 → 代理里连接，或在下面重试。连上之前不会直连目标网站。"
+            return "还没有连上你自己的服务器。到设置 → 服务器与线路里连接，或在下面重试。连上之前不会直连目标网站。"
         case .smart:
             if frontPort == nil {
-                return "智能分流的本地转发还没启动。打开设置 → 代理检查规则，或稍后再试。"
+                return "规则分流的本地转发还没启动。打开设置 → 服务器与线路检查规则，或稍后再试。"
             }
             return ""
         }
@@ -406,7 +406,7 @@ final class RouteCenter: ObservableObject {
         reconnectTask?.cancel()
         guard autoReconnect, modeWantsSSH, !suppressAutoConnect else { return }
         guard reconnectAttempt < 6 else {
-            status = "自动重连失败，请检查代理设置后手动连接"
+            status = "自动重连失败，请检查线路设置后手动连接"
             return
         }
         let delays: [Double] = [1, 2, 4, 8, 15, 30]
@@ -483,7 +483,7 @@ final class RouteCenter: ObservableObject {
             } else if status.hasPrefix("连接失败") || status.hasPrefix("自动连接失败") || status == "已断开" {
                 // keep
             } else if frontPort != nil {
-                status = "未连接 SSH（网页不会直连）"
+                status = "未连接服务器（网页不会直连）"
             } else {
                 status = "未连接"
             }
@@ -491,9 +491,9 @@ final class RouteCenter: ObservableObject {
             if let frontPort {
                 let ssh = socksPort != nil ? "SSH 已连接" : "SSH 未连接"
                 let preset = smartPresetEnabled ? "内置预设+手动\(smartRules.count) 条" : "手动\(smartRules.count) 条"
-                status = "智能分流 · \(preset) · 默认\(effectiveSmartDefault.title) · \(ssh)"
+                status = "规则分流 · \(preset) · 默认\(effectiveSmartDefault.title) · \(ssh)"
             } else {
-                status = "智能分流未启动"
+                status = "规则分流未启动"
             }
         }
     }

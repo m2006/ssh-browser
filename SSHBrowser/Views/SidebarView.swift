@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 从左侧滑出的侧边栏：账号、代理状态和主要入口都在这里，网页相关操作留在 `…` 菜单。
+/// 从左侧滑出的侧边栏：服务器、智能体、线路和主要入口。
 struct SidebarView: View {
     @EnvironmentObject private var model: BrowserModel
     @EnvironmentObject private var routes: RouteCenter
@@ -13,16 +13,16 @@ struct SidebarView: View {
 
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 6) {
+                    sidebarButton("server.rack", "服务器") {
+                        open { model.showServer = true }
+                    }
                     sidebarButton("sparkles", "智能体") {
                         open { model.showAgentHome = true }
                     }
-                    sidebarButton("bookmark", "书签") {
-                        open { model.showBookmarks = true }
+                    sidebarButton("point.3.connected.trianglepath.dotted", "线路") {
+                        open { model.showRouteSettings = true }
                     }
-                    sidebarButton("clock.arrow.circlepath", "历史记录") {
-                        open { model.showHistory = true }
-                    }
-                    sidebarButton("arrow.down.circle", "下载内容") {
+                    sidebarButton("arrow.down.circle", "下载") {
                         open { model.showDownloads = true }
                     }
                     Divider()
@@ -40,7 +40,7 @@ struct SidebarView: View {
             HStack(spacing: 6) {
                 Image(systemName: "shield.lefthalf.filled")
                     .font(.caption2)
-                Text("只代理澜览自己的网页，不是系统 VPN")
+                Text("只处理澜览自己的网页，不是系统 VPN")
                     .font(.caption2)
             }
             .foregroundStyle(.tertiary)

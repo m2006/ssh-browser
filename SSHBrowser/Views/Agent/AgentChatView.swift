@@ -20,8 +20,8 @@ struct AgentChatContentView: View {
     @State private var showPhotos = false
     @State private var showFiles = false
     @State private var attachError: String?
-    @State private var showVoice = false
     @State private var includePageContext: Bool
+    @Environment(\.dismiss) private var dismiss
 
     init(attachPageByDefault: Bool = true) {
         self.attachPageByDefault = attachPageByDefault
@@ -37,20 +37,16 @@ struct AgentChatContentView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    showVoice = true
+                    dismiss()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        model.startVoiceConversation()
+                    }
                 } label: {
                     Image(systemName: "phone")
                 }
                 .accessibilityLabel("语音对话")
                 .disabled(!agent.isConfigured)
             }
-        }
-        .fullScreenCover(isPresented: $showVoice) {
-            AgentVoiceView()
-                .environmentObject(model)
-                .environmentObject(agent)
-                .environmentObject(profiles)
-                .environmentObject(memory)
         }
         .task {
             pageContext = await model.requestPageContext()

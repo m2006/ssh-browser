@@ -145,6 +145,9 @@ final class BrowserModel: ObservableObject {
     @Published var showGoogleAccount = false
     @Published var showAgent = false
     @Published var showAgentHome = false
+    @Published var showServer = false
+    @Published var showRouteSettings = false
+    @Published var voiceActive = false
     @Published var shareURL: URL?
     @Published var banner: String?
     @Published var bannerGood = true
@@ -164,6 +167,7 @@ final class BrowserModel: ObservableObject {
     let agent: AgentStore
     let agentProfiles: AgentProfileStore
     let agentMemory: AgentMemoryStore
+    let voice = VoiceSessionController()
     let plugins: PluginStore
     let blocker: ContentBlocker
     private let avatarProbe = GoogleAvatarProbe()
@@ -585,6 +589,58 @@ final class BrowserModel: ObservableObject {
         guard let cont = pageContextContinuation else { return }
         pageContextContinuation = nil
         cont.resume(returning: AgentPageContext(title: title, url: url, text: text))
+    }
+
+    // MARK: - 语音对话
+
+    func startVoiceConversation() {
+        guard !voiceActive else { return }
+        voiceActive = true
+        voice.onFinalUtterance = { [weak self] text in
+            guard let self else { return }
+            Task { @MainActor in
+                await self.handleVoiceUtterance(text)
+            }
+        }
+        Task { await voice.start() }
+    }
+
+    func stopVoiceConversation() {
+        voice.onFinalUtterance = nil
+        voice.stop()
+        voiceActive = false
+    }
+
+    private func handleVoiceUtterance(_ text: String) async {
+        guard voiceActive else { return }
+        guard agent.isConfigured else {
+            voice.speak("还没有配置智能体接口。请到设置里填写地址、密钥和模型名。")
+            return
+        }
+
+        let page = await requestPageContext()
+        let memoryLines = agentMemory.contextLines(
+            host: activeTab.url.host,
+            server: routes.host
+        )
+        await agent.send(
+            userText: text,
+            page: page,
+            profile: agentProfiles.active,
+            memoryLines: memoryLines,
+            proxySpec: activeProxySpec,
+            proxyExpected: proxyExpected,
+            proxyReady: routes.isReady(for: activeTab.url.host),
+            perform: { [weak self] action in
+                guard let self else { return "操作已取消。" }
+                return await self.performAgentAction(action)
+            }
+        )
+
+        guard voiceActive else { return }
+        let reply = agent.messages.last(where: { $0.role != .user })?.text
+            ?? "这次没有收到回复。"
+        voice.speak(reply)
     }
 
     func performAgentAction(_ action: AgentAction) async -> String {
