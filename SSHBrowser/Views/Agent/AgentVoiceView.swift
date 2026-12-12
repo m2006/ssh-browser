@@ -135,6 +135,14 @@ struct AgentVoiceView: View {
                     .foregroundStyle(.orange)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 12)
+                Button("打开系统设置") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.white)
+                .padding(.top, 2)
             } else {
                 Text(model.proxyReady ? "线路已就绪" : "线路未就绪，回复可能失败")
                     .font(.caption2)

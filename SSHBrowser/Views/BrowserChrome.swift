@@ -340,6 +340,10 @@ struct BrowserChrome: View {
                             autoTranslate: prefs.autoTranslate,
                             command: model.pendingCommand?.tabID == tab.id ? model.pendingCommand?.command : nil,
                             commandNonce: model.commandNonce,
+                            pageCommand: model.agentPageCommand,
+                            onPageResult: { id, result, error in
+                                model.finishAgentPageScript(id: id, result: result, error: error)
+                            },
                             onEvent: { event in handle(event, tabID: tab.id) }
                         )
                         .environmentObject(model.plugins)

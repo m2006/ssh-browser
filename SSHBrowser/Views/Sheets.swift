@@ -335,7 +335,7 @@ struct SettingsSheet: View {
     @State private var clearCache = true
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.2"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
     }
 
     var body: some View {
@@ -515,6 +515,8 @@ struct SettingsSheet: View {
                     .keyboardType(.URL)
             }
 
+            Toggle("地址栏显示完整网址", isOn: Binding(get: { prefs.showFullAddress }, set: { prefs.showFullAddress = $0 }))
+
             Picker("外观", selection: Binding(get: { prefs.appearance }, set: { prefs.appearance = $0 })) {
                 ForEach(AppearanceMode.allCases) { mode in
                     Text(mode.title).tag(mode)
@@ -558,6 +560,13 @@ struct SettingsSheet: View {
                         .lineLimit(1)
                 }
             }
+        } header: {
+            Text("智能体")
+        } footer: {
+            Text("智能体使用你自己填写的接口，密钥只存在本机钥匙串。")
+        }
+
+        Section {
             NavigationLink {
                 PluginSettingsView()
                     .environmentObject(model.plugins)
@@ -570,9 +579,9 @@ struct SettingsSheet: View {
                 }
             }
         } header: {
-            Text("扩展能力")
+            Text("扩展")
         } footer: {
-            Text("智能体使用你自己填写的接口，密钥只存在本机钥匙串。插件只运行页面内的 content_scripts，不能读取你的其他 App 数据。")
+            Text("插件只运行页面内的 content_scripts，不能读取你的其他 App 数据。")
         }
     }
 
@@ -616,9 +625,7 @@ struct SecuritySettingsView: View {
     var body: some View {
         Form {
             Section {
-                Toggle("HTTPS 优先", isOn: Binding(get: { blocker.httpsUpgrade }, set: { blocker.httpsUpgrade = $0 }))
                 Toggle("拦截明文 HTTP 页面", isOn: Binding(get: { prefs.blockInsecureHTTP }, set: { prefs.blockInsecureHTTP = $0 }))
-                Toggle("地址栏显示完整网址", isOn: Binding(get: { prefs.showFullAddress }, set: { prefs.showFullAddress = $0 }))
             } header: {
                 Text("网页安全")
             } footer: {

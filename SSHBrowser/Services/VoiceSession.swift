@@ -32,6 +32,7 @@ final class VoiceSessionController: NSObject, ObservableObject {
             guard phase != .thinking, phase != .speaking else { return }
             if isMuted {
                 stopListening()
+                phase = .idle
             } else if wantsListening {
                 startListening()
             }
@@ -50,14 +51,10 @@ final class VoiceSessionController: NSObject, ObservableObject {
     private var wantsListening = false
     private var tapInstalled = false
 
-    override init() {
-        super.init()
-        synthesizer.delegate = self
-    }
-
     // MARK: - 生命周期
 
     func start() async {
+        synthesizer.delegate = self
         guard await requestPermissions() else {
             phase = .failed("需要麦克风和语音识别权限。到系统设置 → 澜览里打开后再试。")
             return

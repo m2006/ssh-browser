@@ -22,6 +22,8 @@ struct BrowserWebView: UIViewRepresentable {
     var autoTranslate: Bool
     var command: BrowserCommand?
     var commandNonce: Int
+    var pageCommand: AgentPageCommand?
+    var onPageResult: (UUID, Any?, String?) -> Void
     var onEvent: (WebViewEvent) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -128,8 +130,18 @@ struct BrowserWebView: UIViewRepresentable {
 
         guard context.coordinator.appliedNonce != commandNonce else { return }
         context.coordinator.appliedNonce = commandNonce
-        guard let command else { return }
-        context.coordinator.handle(command, webView: webView)
+        if let command {
+            context.coordinator.handle(command, webView: webView)
+        }
+
+        if let pageCommand,
+           pageCommand.tabID == tabID,
+           context.coordinator.lastPageCommandID != pageCommand.id {
+            context.coordinator.lastPageCommandID = pageCommand.id
+            webView.evaluateJavaScript(pageCommand.script) { result, error in
+                onPageResult(pageCommand.id, result, error?.localizedDescription)
+            }
+        }
     }
 
     static func applyWebAppearance(to webView: WKWebView, wantsDark: Bool) {
@@ -175,6 +187,7 @@ struct BrowserWebView: UIViewRepresentable {
         var tabID: UUID
         var onEvent: (WebViewEvent) -> Void
         var appliedSpec: BrowserProxySpec?
+        var lastPageCommandID: UUID?
         var lastPhase: WebPhase = .loading
         var appliedNonce = -1
         var appliedPluginRevision = -1
