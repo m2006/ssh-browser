@@ -213,6 +213,13 @@ struct HistorySheet: View {
                                             .lineLimit(1)
                                     }
                                 }
+                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                    Button(role: .destructive) {
+                                        model.history.remove(item)
+                                    } label: {
+                                        Label("删除", systemImage: "trash")
+                                    }
+                                }
                             }
                         }
                     }
@@ -328,7 +335,7 @@ struct SettingsSheet: View {
     @State private var clearCache = true
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.1"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.2"
     }
 
     var body: some View {
@@ -730,7 +737,65 @@ struct ProxySettingsView: View {
                 Text("代理方式")
             }
 
-            if routes.mode == .ssh {
+            if routes.mode == .smart {
+                Section {
+                    Picker("默认动作", selection: Binding(get: { routes.smartDefaultAction }, set: {
+                        routes.smartDefaultAction = $0
+                        routes.saveSmartSettings()
+                    })) {
+                        ForEach(SmartRouteAction.allCases) { action in
+                            Text(action.title).tag(action)
+                        }
+                    }
+                } header: {
+                    Text("智能分流")
+                } footer: {
+                    Text("没有命中下面任何规则时使用默认动作。「走 SSH」的域名在 SSH 未连接时会失败，不会偷偷直连；不需要走 SSH 的域名照常打开。")
+                }
+
+                Section {
+                    ForEach(routes.smartRules) { rule in
+                        HStack(spacing: 8) {
+                            TextField("example.com", text: Binding(get: { rule.pattern }, set: { newValue in
+                                var updated = rule
+                                updated.pattern = newValue
+                                routes.updateSmartRule(updated)
+                            }))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                            .font(.system(.body, design: .monospaced))
+                            Picker("", selection: Binding(get: { rule.action }, set: { newValue in
+                                var updated = rule
+                                updated.action = newValue
+                                routes.updateSmartRule(updated)
+                            })) {
+                                ForEach(SmartRouteAction.allCases) { action in
+                                    Text(action.title).tag(action)
+                                }
+                            }
+                            .labelsHidden()
+                            .fixedSize()
+                        }
+                        .swipeActions {
+                            Button(role: .destructive) {
+                                routes.removeSmartRule(id: rule.id)
+                            } label: { Label("删除", systemImage: "trash") }
+                        }
+                    }
+                    Button {
+                        routes.newSmartRule()
+                    } label: {
+                        Label("添加域名规则", systemImage: "plus")
+                    }
+                } header: {
+                    Text("域名规则")
+                } footer: {
+                    Text("域名按后缀匹配：google.com 会匹配 www.google.com；*.youtube.com 只匹配子域。规则从上到下，第一条命中生效。左滑可删除。")
+                }
+            }
+
+            if routes.mode != .direct {
                 Section {
                     TextField("服务器", text: Binding(get: { routes.host }, set: { routes.host = $0 }))
                         .textInputAutocapitalization(.never)
@@ -760,198 +825,11 @@ struct ProxySettingsView: View {
                         }
                     }
                 } header: {
-                    Text("我的 SSH")
+                    Text(routes.mode == .smart ? "智能分流 · SSH" : "我的 SSH")
                 } footer: {
-                    Text("应用内本地 SOCKS，不是系统 VPN。首次连接会记录 SSH 主机指纹，之后自动比对。密码和私钥保存在本机钥匙串。关闭「掉线后自动重连」时，断线会停在未连接状态。")
+                    Text("应用内本地 SOCKS，不是系统 VPN。首次连接会记录 SSH 主机指纹，之后自动比对。密码和私钥保存在本机钥匙串。")
                 }
             }
-
-            if routes.mode == .httpProxy {
-                Section {
-                    TextField("主机", text: Binding(get: { routes.httpHost }, set: {
-                        routes.httpHost = $0
-                        routes.saveExternalProxySecrets()
-                    }))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                    TextField("端口", text: Binding(get: { routes.httpPortText }, set: {
-                        routes.httpPortText = $0
-                        routes.saveExternalProxySecrets()
-                    }))
-                    .keyboardType(.numberPad)
-                    TextField("用户名（可选）", text: Binding(get: { routes.httpUsername }, set: {
-                        routes.httpUsername = $0
-                        routes.saveExternalProxySecrets()
-                    }))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    SecureField("密码（可选）", text: Binding(get: { routes.httpPassword }, set: {
-                        routes.httpPassword = $0
-                        routes.saveExternalProxySecrets()
-                    }))
-                } header: {
-                    Text("HTTP 代理")
-                } footer: {
-                    Text("使用系统 ProxyConfiguration 的 HTTP CONNECT。只填你自己的代理服务器；不要订阅第三方公共列表。用户名密码会交给系统代理配置。")
-                }
-            }
-
-            if routes.mode == .socks5Proxy {
-                Section {
-                    TextField("主机", text: Binding(get: { routes.socks5Host }, set: {
-                        routes.socks5Host = $0
-                        routes.saveExternalProxySecrets()
-                    }))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                    TextField("端口", text: Binding(get: { routes.socks5PortText }, set: {
-                        routes.socks5PortText = $0
-                        routes.saveExternalProxySecrets()
-                    }))
-                    .keyboardType(.numberPad)
-                    TextField("用户名（可选）", text: Binding(get: { routes.socks5Username }, set: {
-                        routes.socks5Username = $0
-                        routes.saveExternalProxySecrets()
-                    }))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    SecureField("密码（可选）", text: Binding(get: { routes.socks5Password }, set: {
-                        routes.socks5Password = $0
-                        routes.saveExternalProxySecrets()
-                    }))
-                } header: {
-                    Text("SOCKS5 代理")
-                } footer: {
-                    Text("直接配给 WebView，不再套一层 SSH。只填你自己的 SOCKS5 服务器。")
-                }
-            
-            if routes.mode == .smart {
-                Section {
-                    Picker("默认动作", selection: Binding(get: { routes.smartDefaultAction }, set: {
-                        routes.smartDefaultAction = $0
-                        routes.saveSmartSettings()
-                    })) {
-                        ForEach(SmartRouteAction.allCases) { action in
-                            Text(action.title).tag(action)
-                        }
-                    }
-                    Picker("代理线路", selection: Binding(get: { routes.smartUpstreamKind }, set: {
-                        routes.smartUpstreamKind = $0
-                        routes.saveSmartSettings()
-                    })) {
-                        ForEach(SmartUpstreamKind.allCases) { kind in
-                            Text(kind.title).tag(kind)
-                        }
-                    }
-                } header: {
-                    Text("智能切换")
-                } footer: {
-                    Text("没有命中规则时用默认动作。按规则应走代理但线路未就绪时，这条连接会失败，不会偷偷直连。WKWebView 本身不能按请求分流，所以这里用本地 SOCKS 转发。")
-                }
-
-                Section {
-                    ForEach(routes.smartRules) { rule in
-                        HStack {
-                            TextField("域名", text: Binding(get: { rule.pattern }, set: { newValue in
-                                var updated = rule
-                                updated.pattern = newValue
-                                routes.updateSmartRule(updated)
-                            }))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            Picker("", selection: Binding(get: { rule.action }, set: { newValue in
-                                var updated = rule
-                                updated.action = newValue
-                                routes.updateSmartRule(updated)
-                            })) {
-                                ForEach(SmartRouteAction.allCases) { action in
-                                    Text(action.title).tag(action)
-                                }
-                            }
-                            .labelsHidden()
-                        }
-                        .swipeActions {
-                            Button(role: .destructive) {
-                                routes.removeSmartRule(id: rule.id)
-                            } label: { Label("删除", systemImage: "trash") }
-                        }
-                    }
-                    Button("添加规则") {
-                        routes.addSmartRule(pattern: "example.com", action: .proxy)
-                    }
-                } header: {
-                    Text("规则")
-                } footer: {
-                    Text("域名用后缀匹配，例如 google.com 会匹配 www.google.com；也可用 *.youtube.com。")
-                }
-
-                if routes.smartUpstreamKind == .ssh {
-                    Section {
-                        TextField("服务器", text: Binding(get: { routes.host }, set: { routes.host = $0 }))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                        TextField("端口", text: Binding(get: { routes.portText }, set: { routes.portText = $0 }))
-                            .keyboardType(.numberPad)
-                        TextField("用户名", text: Binding(get: { routes.username }, set: { routes.username = $0 }))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        SecureField("密码", text: Binding(get: { routes.password }, set: { routes.password = $0 }))
-                        TextField("未加密私钥（OpenSSH Ed25519 / RSA）", text: Binding(get: { routes.privateKey }, set: { routes.privateKey = $0 }), axis: .vertical)
-                            .lineLimit(3...8)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .font(.system(.footnote, design: .monospaced))
-                        HStack {
-                            Button(routes.isConnecting ? "连接中…" : "连接") {
-                                Task { await routes.connect() }
-                            }
-                            .disabled(routes.isConnecting)
-                            Spacer()
-                            Button("断开", role: .destructive) { routes.disconnect() }
-                        }
-                    } header: {
-                        Text("智能切换 · 我的 SSH")
-                    }
-                }
-
-                if routes.smartUpstreamKind == .httpProxy {
-                    Section {
-                        TextField("主机", text: Binding(get: { routes.httpHost }, set: { routes.httpHost = $0; routes.saveExternalProxySecrets() }))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                        TextField("端口", text: Binding(get: { routes.httpPortText }, set: { routes.httpPortText = $0; routes.saveExternalProxySecrets() }))
-                            .keyboardType(.numberPad)
-                        TextField("用户名（可选）", text: Binding(get: { routes.httpUsername }, set: { routes.httpUsername = $0; routes.saveExternalProxySecrets() }))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        SecureField("密码（可选）", text: Binding(get: { routes.httpPassword }, set: { routes.httpPassword = $0; routes.saveExternalProxySecrets() }))
-                    } header: {
-                        Text("智能切换 · HTTP 代理")
-                    }
-                }
-
-                if routes.smartUpstreamKind == .socks5Proxy {
-                    Section {
-                        TextField("主机", text: Binding(get: { routes.socks5Host }, set: { routes.socks5Host = $0; routes.saveExternalProxySecrets() }))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                        TextField("端口", text: Binding(get: { routes.socks5PortText }, set: { routes.socks5PortText = $0; routes.saveExternalProxySecrets() }))
-                            .keyboardType(.numberPad)
-                        TextField("用户名（可选）", text: Binding(get: { routes.socks5Username }, set: { routes.socks5Username = $0; routes.saveExternalProxySecrets() }))
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        SecureField("密码（可选）", text: Binding(get: { routes.socks5Password }, set: { routes.socks5Password = $0; routes.saveExternalProxySecrets() }))
-                    } header: {
-                        Text("智能切换 · SOCKS5 代理")
-                    }
-                }
-            }
-}
         }
         .navigationTitle("代理")
         .navigationBarTitleDisplayMode(.inline)

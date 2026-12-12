@@ -469,6 +469,19 @@ final class HistoryStore: ObservableObject {
         save()
     }
 
+    /// 删除单条历史记录。
+    func remove(_ item: HistoryItem) {
+        items.removeAll { $0.id == item.id }
+        save()
+    }
+
+    /// 删除同一天的全部记录（历史页按天分组）。
+    func remove(ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        items.removeAll { ids.contains($0.id) }
+        save()
+    }
+
     /// Recent unique hosts/pages for start-page shortcuts.
     func recentShortcuts(limit: Int = 8) -> [HistoryItem] {
         var seen = Set<String>()

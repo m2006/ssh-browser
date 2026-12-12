@@ -17,7 +17,7 @@ iOS 上普通 App 不能修改系统网络。澜览只做两件事：
 
 `proxyConfigurations` 是 iOS 17 的 API，所以项目最低要求 iOS 17。
 
-## 2. 五种线路
+## 2. 三种线路
 
 ### 直连（direct）
 
@@ -37,22 +37,14 @@ WKWebView
 - SSH 主机密钥 TOFU：首次连接把 SHA-256 指纹写入钥匙串，之后不一致直接失败；
 - 连接成功后，监听器端口交给 `WKWebsiteDataStore`。
 
-### HTTP CONNECT（httpProxy）
-
-WKWebView 直接使用你填写的 HTTP CONNECT 代理。App 不启动本地监听器，只负责把配置写进 `proxyConfigurations`。
-
-### SOCKS5（socks5Proxy）
-
-同上，WKWebView 直接连远端 SOCKS5；支持用户名 / 密码认证。
-
-### 智能切换（smart）
+### 智能分流（smart）
 
 WKWebView 仍然只看到一个本地 SOCKS5，由 `SmartProxyRouter` 决定每个连接：
 
 ```
 本地 SOCKS5 ──► 按 host 匹配规则
                   ├─ 直连：App 直接连目标
-                  └─ 走代理：转给 SSH 本地端口 / HTTP 代理 / SOCKS5
+                  └─ 走 SSH：转给 SSH 的本地 SOCKS 端口
 ```
 
 规则匹配：
@@ -61,9 +53,17 @@ WKWebView 仍然只看到一个本地 SOCKS5，由 `SmartProxyRouter` 决定每�
 - `*.example.com` 只匹配子域和自身；
 - 不区分大小写；
 - 没有规则命中时使用「默认动作」；
-- 规则要求走代理但上游未就绪时 **fail-closed**，不会退回直连。
+- 规则要求走 SSH 但 SSH 未连接时 **fail-closed**，这条连接失败，不会退回直连；
+- 「直连」的域名不依赖 SSH，SSH 掉线时仍能打开。
 
-## 3. 连接生命周期（1.5.1 起）
+### 1.5.2 的分流语义
+
+- 智能分流只有两种去向：**直连** 或 **走 SSH**，不再支持 HTTP / SOCKS5 外部代理；
+- 分流器本身（本地 SOCKS）启动后，浏览器就可用；
+- SSH 没连上时，只有规则里「走 SSH」的域名失败，直连域名照常打开；
+- 如果全部规则都是直连、默认也是直连，可以不连 SSH，分流器只做直连转发。
+
+## 3. 连接生命周期（1.5.1 起，1.5.2 调整分流判据）
 
 ### 建连
 
@@ -119,7 +119,7 @@ WKWebView 仍然只看到一个本地 SOCKS5，由 `SmartProxyRouter` 决定每�
 
 - 先升级到 1.5.1+；
 - SSH 服务器到目标网站的线路可能本身慢，可在服务器上用 `curl -w` 对比；
-- 智能模式下确认目标域名没有误命中「走代理」规则；
+- 智能分流模式下确认目标域名没有误命中「走 SSH」规则；
 - 某些站点会加载大量第三方资源，先用「拦截广告与追踪」减少请求数。
 
 ### 用一会儿就断
@@ -141,19 +141,19 @@ WKWebView 仍然只看到一个本地 SOCKS5，由 `SmartProxyRouter` 决定每�
 
 ## 6. 已知限制
 
-- `WKWebView` 不能按请求设置不同代理，所以智能模式必须经过本地 SOCKS；
+- `WKWebView` 不能按请求设置不同代理，所以智能分流必须经过本地 SOCKS；
 - 不支持 UDP（SOCKS5 UDP ASSOCIATE），浏览器网页场景够用；
 - SSH 私钥不支持带口令的格式；
 - 智能规则目前是域名后缀匹配，不做 GeoIP / CIDR；
 - 代理只覆盖 WKWebView 和 App 内自带的网络请求（图标、智能体）；系统其它 App 不受影响；
-- 智能模式下，图标 / 智能体请求也会经过本地 SOCKS，因此同样受规则约束。
+- 智能分流下，图标 / 智能体请求也会经过本地 SOCKS，因此同样受规则约束。
 
 ## 7. 相关代码
 
 | 文件 | 职责 |
 |---|---|
 | `SSHBrowser/Services/SSHTunnel.swift` | SSH 连接、本地 SOCKS、TOFU、掉线回调、自动重连 |
-| `SSHBrowser/Services/SmartProxyRouter.swift` | 本地 SOCKS5、规则匹配、直连 / 上游转发 |
+| `SSHBrowser/Services/SmartProxyRouter.swift` | 本地 SOCKS5、规则匹配、直连 / 转发到 SSH |
 | `SSHBrowser/Services/NetworkTuning.swift` | TCP 参数 |
 | `SSHBrowser/Views/BrowserWebView.swift` | `proxyConfigurations`、HTTP 拦截、下载 |
 | `SSHBrowser/Views/BrowserChrome.swift` | 代理未就绪覆盖层、回前台恢复 |

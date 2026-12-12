@@ -3,9 +3,9 @@
 [![Unsigned IPA](https://github.com/m2006/ssh-browser/actions/workflows/unsigned-ipa.yml/badge.svg)](https://github.com/m2006/ssh-browser/actions/workflows/unsigned-ipa.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-一个运行在 iPhone 上的独立浏览器：**应用内代理**（SSH / HTTP CONNECT / SOCKS5 / 按域名智能分流）＋ **可扩展的网页增强**（用户脚本 / CSS / 内容拦截 / 扩展内容脚本）。
+一个运行在 iPhone 上的独立浏览器：**应用内 SSH 代理与按域名分流** ＋ **可扩展的网页增强**（用户脚本 / CSS / 内容拦截 / 扩展内容脚本）。
 
-> **English** — Lan Browser is a standalone iPhone browser with an in-app proxy (SSH / HTTP CONNECT / SOCKS5 / domain-based smart routing) and page enhancements (userscripts, CSS, content blockers, ad blocking). It is **not** a system VPN, does not ship any servers or subscriptions, and only proxies its own web traffic. iOS 17+, built with Xcode 26.
+> **English** — Lan Browser is a standalone iPhone browser with an in-app SSH proxy and per-domain routing (some domains direct, some through your SSH server), plus page enhancements (userscripts, CSS, content blockers, ad blocking). It is **not** a system VPN, does not ship any servers or subscriptions, and only proxies its own web traffic. iOS 17+, built with Xcode 26.
 
 > **不是系统 VPN，不是 Google Chrome，也不是任意门。**
 > 只代理「澜览」自己的网页流量；不接管其它 App，不修改系统网络设置。
@@ -13,7 +13,7 @@
 
 - 显示名：澜览
 - Bundle ID：`app.lan.sshbrowser`
-- 版本：1.5.1（build 7）
+- 版本：1.5.2（build 8）
 - 最低系统：iOS 17.0
 - 构建：Xcode 26.x，GitHub Actions 产出未签名 IPA
 
@@ -47,9 +47,10 @@
 ### 浏览
 
 - 顶部地址栏 + 底部工具栏、多标签、前进后退、下拉刷新
+- 重启 App 后恢复普通标签页（无痕标签页不保存）
 - 无痕标签（独立数据存储，关闭后不留记录）
 - 起始页主题、背景、搜索引擎（内置 + 自定义）
-- 书签、历史、下载管理、分享
+- 书签、历史（可单条左滑删除）、下载管理、分享
 - 查找页内文字、桌面版网站、网页翻译（iOS 26 本机翻译）
 - 网页深色 / 强制深色
 
@@ -58,10 +59,16 @@
 | 模式 | 说明 |
 |---|---|
 | 直连 | 网页直接走手机网络 |
-| 我的 SSH | 通过你自己的 SSH 服务器建立本地 SOCKS，再由服务器访问目标网站 |
-| HTTP 代理 | 使用你自己的 HTTP CONNECT 代理 |
-| SOCKS5 代理 | 使用你自己的 SOCKS5 代理（支持用户名密码） |
-| 智能切换 | 本地 SOCKS 按域名规则分流：默认直连或走代理，可按 `example.com`、`*.example.com` 配置 |
+| 我的 SSH | 全部网页通过你自己的 SSH 服务器建立本地 SOCKS，再由服务器访问目标网站 |
+| 智能分流 | 本地 SOCKS 按域名规则分流：命中的域名走 SSH，其余按默认动作直连或走 SSH |
+
+智能分流的规则：
+
+- 按域名后缀匹配，`google.com` 也会匹配 `www.google.com`；
+- `*.youtube.com` 只匹配子域和自身；
+- 规则从上到下，第一条命中生效；
+- 没命中时用「默认动作」；
+- 「走 SSH」的域名在 SSH 未连接时直接失败，不会偷偷直连；「直连」的域名不受 SSH 影响。
 
 特点：
 
@@ -106,12 +113,10 @@ WKWebView
 127.0.0.1:SOCKS   ← 澜览在 App 内启动的本地 SOCKS5
       │
       ├─ 直连 ──────────────► 目标网站
-      ├─ SSH 隧道 ──────────► 你的 SSH 服务器 ──► 目标网站
-      ├─ HTTP CONNECT ──────► 你的 HTTP 代理 ───► 目标网站
-      └─ SOCKS5 ────────────► 你的 SOCKS5 ─────► 目标网站
+      └─ 走 SSH ────────────► 你的 SSH 服务器 ──► 目标网站
 ```
 
-- WKWebView 只能整体配置代理，不能按请求分流；所以「智能切换」用一个本地 SOCKS 做规则判断。
+- WKWebView 只能整体配置代理，不能按请求分流；所以「智能分流」用一个本地 SOCKS 按域名判断，再决定直连还是转给 SSH。
 - SSH 模式下，目标域名由 SSH 服务器解析和连接，本机不做 DNS 查询。
 - 代理是 App 级的：退出澜览后，其它 App 完全不受影响。
 
@@ -171,7 +176,7 @@ SSHBrowser/
 │   ├── BrowserModel.swift       标签、命令、下载、代理状态的门面
 │   ├── BrowserStore.swift       偏好、书签、历史、下载、搜索引擎
 │   ├── SSHTunnel.swift          SSH 连接、本地 SOCKS、TOFU、自动重连
-│   ├── SmartProxyRouter.swift   智能分流 + SOCKS5/HTTP CONNECT 转发
+│   ├── SmartProxyRouter.swift   本地 SOCKS5 + 域名分流（直连 / SSH）
 │   ├── NetworkTuning.swift      TCP_NODELAY / keepalive / 连接超时
 │   ├── ContentBlocker.swift     广告与追踪拦截、HTTPS 优先
 │   ├── PluginStore.swift        插件导入、解压、注入
@@ -203,13 +208,23 @@ docs/
 1. 升级到 1.5.1+：这一版给本地转发加了 `TCP_NODELAY`、keepalive 和连接超时，并修复了 SSH 掉线后端口不清理的问题。
 2. 确认 SSH 服务器没有闲置踢人（`ClientAliveInterval`）。
 3. 手机切网（Wi-Fi ↔ 5G）后，App 会自动重连；如果状态停在「连接已断开」，点页面上的「重新连接」。
-4. 智能切换模式下，按规则走代理的域名依赖上游线路；上游没就绪时会明确报错，不会偷偷直连。
+4. 智能分流模式下，规则里「走 SSH」的域名依赖 SSH 连接；没连上时会明确报错，不会偷偷直连，直连域名不受影响。
 
 ### 下载失败？
 
 - 1.5.1 修复了转发连接在服务端关闭时过早断开，导致大文件下载被截断的问题。
 - 下载保存在 App 的 `Documents/Downloads`，可在「下载内容」里分享或删除。
 - 如果站点需要登录 / 防盗链，先在对应标签页打开一次再下载。
+
+### 标签页重开 App 后没了？
+
+1.5.2 起会保存普通标签页（网址、标题、桌面版设置），冷启动或切回前台后自动恢复；无痕标签页不会保存。
+
+如果仍然没有恢复，检查是否开启了「启动时进入无痕模式」——那种情况下会按设置直接开无痕起始页。
+
+### 历史记录能单条删除吗？
+
+可以。在「历史记录」里向左滑动任意一条，点「删除」即可；右上角「清除」仍然是全部清空。
 
 ### 为什么不是系统 VPN？
 
