@@ -9,6 +9,8 @@ iOS 上普通 App 不能修改系统网络。澜览只做两件事：
 1. 在 App 进程里启动一个只监听 `127.0.0.1` 的本地 SOCKS5（SSH 模式 / 智能模式）；
 2. 把这个本地端口写进 `WKWebsiteDataStore.proxyConfigurations`。
 
+从 1.5.3 起，这个端口是**固定**的：`SSH` 和 `智能分流` 共用同一个前置分流器（`SmartProxyRouter`），重连只替换它的上游，不再换端口。
+
 因此：
 
 - 只影响澜览的网页，不影响其它 App；
@@ -27,15 +29,16 @@ iOS 上普通 App 不能修改系统网络。澜览只做两件事：
 
 ```
 WKWebView
-  └─ SOCKS5 127.0.0.1:<随机端口>
-       └─ SSHTunnel（Citadel / NIOSSH）
-            └─ direct-tcpip ──► 你的 SSH 服务器 ──► 目标网站
+  └─ SOCKS5 127.0.0.1:<固定端口>            前置分流器（全部走 SSH）
+       └─ SOCKS5 127.0.0.1:<随机端口>        SSHTunnel 本地监听器
+            └─ Citadel / NIOSSH direct-tcpip
+                 └─► 你的 SSH 服务器 ──► 目标网站
 ```
 
 - 目标域名交给 SSH 服务器解析，本机不做 DNS；
 - 本地 SOCKS5 只接受 `CONNECT`；
 - SSH 主机密钥 TOFU：首次连接把 SHA-256 指纹写入钥匙串，之后不一致直接失败；
-- 连接成功后，监听器端口交给 `WKWebsiteDataStore`。
+- 连接成功后只更新前置分流器的上游；`WKWebsiteDataStore` 里的端口从头到尾不变。
 
 ### 智能分流（smart）
 
@@ -56,6 +59,15 @@ WKWebView 仍然只看到一个本地 SOCKS5，由 `SmartProxyRouter` 决定每�
 - 规则要求走 SSH 但 SSH 未连接时 **fail-closed**，这条连接失败，不会退回直连；
 - 「直连」的域名不依赖 SSH，SSH 掉线时仍能打开。
 
+### 1.5.3 的稳定性调整
+
+- 前置分流器端口固定，SSH 重连不会打断已建立的 WebView 代理配置；
+- `SSHClient.connect` 增加 25 秒硬超时（Citadel 的 `connectTimeout` 只覆盖 TCP 建连）；
+- 每条 `direct-tcpip` 通道建立增加 20 秒硬超时，连续 3 次超时判定连接假死；
+- 健康检查每 8 秒看通道状态，每 24 秒执行一次 `true` 做应用层探测（12 秒超时）；
+- 本地 SOCKS 握手 10 秒无数据即关闭，避免 WebKit 的 preconnect 长期占用连接；
+- 上游未就绪时回 SOCKS「general failure」，而不是沉默地挂着或直连。
+
 ### 1.5.2 的分流语义
 
 - 智能分流只有两种去向：**直连** 或 **走 SSH**，不再支持 HTTP / SOCKS5 外部代理；
@@ -70,7 +82,7 @@ WKWebView 仍然只看到一个本地 SOCKS5，由 `SmartProxyRouter` 决定每�
 1. `SSHClient.connect` 完成 TCP + SSH 握手 + 主机密钥校验；
 2. 启动本地监听器（5 秒超时）；
 3. 监听器端口写入 `WKWebsiteDataStore`；
-4. 开始健康检查（每 8 秒看一次 `SSHClient.isConnected`）。
+4. 开始健康检查（每 8 秒看通道状态，每 24 秒发一次应用层探测）。
 
 ### 掉线
 
@@ -81,10 +93,10 @@ WKWebView 仍然只看到一个本地 SOCKS5，由 `SmartProxyRouter` 决定每�
 
 处理：
 
-1. 取消本地监听器和所有转发连接，让 WKWebView 立即失败而不是挂住；
-2. 清空本地端口，界面显示「连接已断开，正在重连…」；
+1. 取消 SSH 本地监听器和所有转发连接，让正在等待的请求立即失败而不是挂住；
+2. 清空 SSH 上游，界面显示「连接已断开，正在重连…」；前置分流器端口保持不变；
 3. 按 `1s → 2s → 4s → 8s → 15s → 30s` 退避重连，最多 6 次（可在设置 → 代理 → 我的 SSH 里关闭）；
-4. 成功后自动重载当前页面（`proxyConfigurations` 变化会触发刷新）。
+4. 连上后，因线路未就绪而失败的页面会自动重试一次；已经显示内容的页面只去掉顶部提示，不强制刷新。
 
 用户主动点「断开」不会触发自动重连；关闭「掉线后自动重连」后，掉线会停在未连接状态。
 

@@ -50,11 +50,25 @@ struct AgentChatMessage: Identifiable, Equatable {
     let id: UUID
     var role: Role
     var text: String
+    /// 推理模型返回的思考过程（reasoning_content / reasoning）。
+    var reasoning: String
+    var isStreaming: Bool
+    var failed: Bool
 
-    init(id: UUID = UUID(), role: Role, text: String) {
+    init(
+        id: UUID = UUID(),
+        role: Role,
+        text: String,
+        reasoning: String = "",
+        isStreaming: Bool = false,
+        failed: Bool = false
+    ) {
         self.id = id
         self.role = role
         self.text = text
+        self.reasoning = reasoning
+        self.isStreaming = isStreaming
+        self.failed = failed
     }
 }
 
@@ -83,6 +97,24 @@ final class AgentStore: ObservableObject {
     private enum Keys {
         static let baseURL = "lan.browser.agent.baseURL"
         static let modelName = "lan.browser.agent.modelName"
+    }
+
+    private struct ToolCall {
+        var id: String
+        var name: String
+        var argumentsJSON: String
+    }
+
+    private struct ChatResponse {
+        var content: String?
+        var reasoning: String?
+        var toolCalls: [ToolCall]?
+    }
+
+    private struct ToolCallBuilder {
+        var id = ""
+        var name = ""
+        var arguments = ""
     }
 
     init() {
@@ -135,6 +167,7 @@ final class AgentStore: ObservableObject {
     func clearConversation() {
         messages = []
         lastError = nil
+        isBusy = false
     }
 
     func send(
@@ -142,6 +175,7 @@ final class AgentStore: ObservableObject {
         page: AgentPageContext,
         proxySpec: BrowserProxySpec?,
         proxyExpected: Bool,
+        proxyReady: Bool,
         perform: @escaping (AgentAction) async -> String
     ) async {
         let prompt = userText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -153,8 +187,8 @@ final class AgentStore: ObservableObject {
             return
         }
 
-        if proxyExpected && proxySpec == nil {
-            messages.append(AgentChatMessage(role: .systemNote, text: "代理还没有就绪。选了代理时，智能体请求不会偷偷直连。"))
+        if proxyExpected && (!proxyReady || proxySpec == nil) {
+            messages.append(AgentChatMessage(role: .systemNote, text: "代理还没有就绪。选了代理时，智能体请求不会偷偷直连。连上 SSH 后再试。"))
             return
         }
 
@@ -168,7 +202,7 @@ final class AgentStore: ObservableObject {
                 "role": "system",
                 "content": """
                 你是「澜览」里的智能体助手。你可以阅读用户当前网页，回答问题或总结；也可以调用工具打开网址、用当前搜索引擎搜索、新建标签页。
-                用简洁中文回答。需要操作浏览器时请调用工具，不要假装已经打开了页面。
+                用简洁中文回答，支持 Markdown。需要操作浏览器时请调用工具，不要假装已经打开了页面。
                 当前页面信息：
                 \(page.summaryForPrompt)
                 """
@@ -186,87 +220,57 @@ final class AgentStore: ObservableObject {
             }
         }
 
-        let tools: [[String: Any]] = [
-            [
-                "type": "function",
-                "function": [
-                    "name": "open_url",
-                    "description": "在当前浏览器打开一个网址",
-                    "parameters": [
-                        "type": "object",
-                        "properties": [
-                            "url": ["type": "string", "description": "完整 http/https 网址"]
-                        ],
-                        "required": ["url"]
-                    ] as [String: Any]
-                ] as [String: Any]
-            ],
-            [
-                "type": "function",
-                "function": [
-                    "name": "search",
-                    "description": "用浏览器当前选中的搜索引擎搜索关键词",
-                    "parameters": [
-                        "type": "object",
-                        "properties": [
-                            "query": ["type": "string", "description": "搜索关键词"]
-                        ],
-                        "required": ["query"]
-                    ] as [String: Any]
-                ] as [String: Any]
-            ],
-            [
-                "type": "function",
-                "function": [
-                    "name": "new_tab",
-                    "description": "新建一个标签页",
-                    "parameters": [
-                        "type": "object",
-                        "properties": [:] as [String: Any]
-                    ] as [String: Any]
-                ] as [String: Any]
-            ]
-        ]
-
-        var collectedAssistant = ""
-        var actionNotes: [String] = []
+        let tools = Self.toolDefinitions
+        var fallBackWithoutTools = false
 
         for _ in 0..<4 {
+            if Task.isCancelled {
+                appendCancelledNote()
+                return
+            }
+
+            let bubbleIndex = messages.count
+            messages.append(AgentChatMessage(role: .assistant, text: "", reasoning: "", isStreaming: true))
+
             do {
                 let modelID = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
-                let response: ChatResponse
+                var response: ChatResponse
                 do {
-                    response = try await chatCompletions(
+                    response = try await streamRound(
                         endpoint: endpoint,
                         apiKey: key,
                         model: modelID,
                         messages: apiMessages,
-                        tools: tools,
-                        proxySpec: proxySpec
+                        tools: fallBackWithoutTools ? nil : tools,
+                        proxySpec: proxySpec,
+                        messageIndex: bubbleIndex
                     )
                 } catch {
                     let msg = error.localizedDescription.lowercased()
-                    let maybeToolsRejected = msg.contains("400") || msg.contains("tool") || msg.contains("function")
+                    let maybeToolsRejected = !fallBackWithoutTools
+                        && (msg.contains("400") || msg.contains("tool") || msg.contains("function"))
                     guard maybeToolsRejected else { throw error }
-                    // Some compatible gateways reject tools; fall back to plain chat once.
-                    response = try await chatCompletions(
+                    // 一些兼容网关不接受 tools，去掉工具再试一次。
+                    fallBackWithoutTools = true
+                    response = try await streamRound(
                         endpoint: endpoint,
                         apiKey: key,
                         model: modelID,
                         messages: apiMessages,
                         tools: nil,
-                        proxySpec: proxySpec
+                        proxySpec: proxySpec,
+                        messageIndex: bubbleIndex
                     )
                 }
+
+                let content = (response.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                finalizeBubble(at: bubbleIndex, text: content)
 
                 if let toolCalls = response.toolCalls, !toolCalls.isEmpty {
                     var assistantToolMessage: [String: Any] = [
                         "role": "assistant",
-                        "content": response.content ?? NSNull()
+                        "content": content.isEmpty ? (NSNull() as Any) : (content as Any)
                     ]
-                    if let content = response.content, !content.isEmpty {
-                        collectedAssistant += content
-                    }
                     let toolPayload: [[String: Any]] = toolCalls.map { call in
                         [
                             "id": call.id,
@@ -280,12 +284,13 @@ final class AgentStore: ObservableObject {
                     assistantToolMessage["tool_calls"] = toolPayload
                     apiMessages.append(assistantToolMessage)
 
+                    var notes: [String] = []
                     for call in toolCalls {
                         let (action, note) = Self.parseToolCall(call)
                         let resultText: String
                         if let action {
                             resultText = await perform(action)
-                            actionNotes.append(note)
+                            notes.append(note)
                         } else {
                             resultText = note
                         }
@@ -295,76 +300,143 @@ final class AgentStore: ObservableObject {
                             "content": resultText
                         ])
                     }
+                    if !notes.isEmpty {
+                        appendNote(notes.joined(separator: "\n"), to: bubbleIndex)
+                    } else if content.isEmpty, messages.indices.contains(bubbleIndex) {
+                        // 只调工具、没有文字时，不要留下一个空气泡。
+                        messages.remove(at: bubbleIndex)
+                    }
                     continue
                 }
 
-                let reply = (response.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                var finalText = reply
-                if finalText.isEmpty, !actionNotes.isEmpty {
-                    finalText = actionNotes.joined(separator: "\n")
-                } else if !actionNotes.isEmpty {
-                    finalText = finalText + "\n\n" + actionNotes.joined(separator: "\n")
+                if content.isEmpty {
+                    let fallback = "我这边没有生成有效回复。可以换个说法再试一次。"
+                    finalizeBubble(at: bubbleIndex, text: fallback)
                 }
-                if finalText.isEmpty {
-                    finalText = "我这边没有生成有效回复。可以换个说法再试一次。"
-                }
-                messages.append(AgentChatMessage(role: .assistant, text: finalText))
                 return
             } catch {
+                if Task.isCancelled || (error as? URLError)?.code == .cancelled {
+                    appendCancelledNote(at: bubbleIndex)
+                    return
+                }
                 let message = error.localizedDescription
                 lastError = message
+                finalizeBubble(at: bubbleIndex, text: "", failed: true)
                 messages.append(AgentChatMessage(role: .systemNote, text: "请求失败：\(message)"))
                 return
             }
         }
 
-        if !actionNotes.isEmpty {
-            messages.append(AgentChatMessage(role: .assistant, text: actionNotes.joined(separator: "\n")))
-        } else if !collectedAssistant.isEmpty {
-            messages.append(AgentChatMessage(role: .assistant, text: collectedAssistant))
-        } else {
-            messages.append(AgentChatMessage(role: .systemNote, text: "工具调用次数过多，已停止。"))
+        messages.append(AgentChatMessage(role: .systemNote, text: "工具调用次数过多，已停止。"))
+    }
+
+    // MARK: - Bubble updates
+
+    private func finalizeBubble(at index: Int, text: String, failed: Bool = false) {
+        guard messages.indices.contains(index) else { return }
+        if !text.isEmpty {
+            messages[index].text = text
+        }
+        messages[index].isStreaming = false
+        messages[index].failed = failed
+        if failed && messages[index].text.isEmpty {
+            messages[index].text = "这次没有收到回复。"
         }
     }
 
-    private struct ToolCall {
-        var id: String
-        var name: String
-        var argumentsJSON: String
+    private func appendNote(_ note: String, to index: Int) {
+        guard messages.indices.contains(index) else { return }
+        if messages[index].text.isEmpty {
+            messages[index].text = note
+        } else {
+            messages[index].text += "\n\n" + note
+        }
     }
 
-    private struct ChatResponse {
-        var content: String?
-        var toolCalls: [ToolCall]?
+    private func appendCancelledNote(at index: Int? = nil) {
+        let target = index ?? (messages.indices.last ?? -1)
+        guard messages.indices.contains(target) else { return }
+        messages[target].isStreaming = false
+        if messages[target].text.isEmpty {
+            messages[target].text = "已停止。"
+        } else {
+            messages[target].text += "\n\n（已停止）"
+        }
     }
 
+    // MARK: - Streaming request
+
+    private static let toolDefinitions: [[String: Any]] = [
+        [
+            "type": "function",
+            "function": [
+                "name": "open_url",
+                "description": "在当前浏览器打开一个网址",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "url": ["type": "string", "description": "完整 http/https 网址"]
+                    ],
+                    "required": ["url"]
+                ] as [String: Any]
+            ] as [String: Any]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "search",
+                "description": "用浏览器当前选中的搜索引擎搜索关键词",
+                "parameters": [
+                    "type": "object",
+                    "properties": [
+                        "query": ["type": "string", "description": "搜索关键词"]
+                    ],
+                    "required": ["query"]
+                ] as [String: Any]
+            ] as [String: Any]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "new_tab",
+                "description": "新建一个标签页",
+                "parameters": [
+                    "type": "object",
+                    "properties": [:] as [String: Any]
+                ] as [String: Any]
+            ] as [String: Any]
+        ]
+    ]
 
     private func makeSession(proxySpec: BrowserProxySpec?) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 60
-        config.timeoutIntervalForResource = 90
+        config.timeoutIntervalForRequest = 120
+        config.timeoutIntervalForResource = 600
         config.httpMaximumConnectionsPerHost = 2
         config.proxyConfigurations = ProxyURLSession.proxyConfigurations(from: proxySpec)
         return URLSession(configuration: config)
     }
 
-    private func chatCompletions(
+    private func streamRound(
         endpoint: URL,
         apiKey: String,
         model: String,
         messages: [[String: Any]],
         tools: [[String: Any]]?,
-        proxySpec: BrowserProxySpec?
+        proxySpec: BrowserProxySpec?,
+        messageIndex: Int
     ) async throws -> ChatResponse {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.timeoutInterval = 60
+        request.timeoutInterval = 120
 
         var body: [String: Any] = [
             "model": model,
-            "messages": messages
+            "messages": messages,
+            "stream": true
         ]
         if let tools, !tools.isEmpty {
             body["tools"] = tools
@@ -373,15 +445,107 @@ final class AgentStore: ObservableObject {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let session = makeSession(proxySpec: proxySpec)
-        let (data, response) = try await session.data(for: request)
+        defer { session.finishTasksAndInvalidate() }
+        let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw AgentError("没有收到有效的 HTTP 响应")
         }
         guard (200...299).contains(http.statusCode) else {
-            let snippet = String(data: data, encoding: .utf8)?.prefix(280) ?? ""
+            var snippet = ""
+            for try await line in bytes.lines {
+                snippet += line
+                if snippet.count > 600 { break }
+            }
             throw AgentError("接口返回 \(http.statusCode)\(snippet.isEmpty ? "" : "：\(snippet)")")
         }
 
+        var content = ""
+        var reasoning = ""
+        var toolBuilders: [Int: ToolCallBuilder] = [:]
+        var sawEvent = false
+        var jsonBuffer = ""
+
+        func applyDelta(_ delta: [String: Any]) {
+            if let piece = delta["content"] as? String, !piece.isEmpty {
+                content += piece
+                updateStreaming(messageIndex: messageIndex, text: content, reasoning: reasoning)
+            }
+            let reasoningPiece = (delta["reasoning_content"] as? String)
+                ?? (delta["reasoning"] as? String)
+                ?? (delta["thinking"] as? String)
+                ?? ""
+            if !reasoningPiece.isEmpty {
+                reasoning += reasoningPiece
+                updateStreaming(messageIndex: messageIndex, text: content, reasoning: reasoning)
+            }
+            if let rawTools = delta["tool_calls"] as? [[String: Any]] {
+                for item in rawTools {
+                    let index = (item["index"] as? Int) ?? toolBuilders.count
+                    var builder = toolBuilders[index] ?? ToolCallBuilder()
+                    if let id = item["id"] as? String, !id.isEmpty { builder.id = id }
+                    if let function = item["function"] as? [String: Any] {
+                        if let name = function["name"] as? String, !name.isEmpty { builder.name += name }
+                        if let args = function["arguments"] as? String { builder.arguments += args }
+                    }
+                    toolBuilders[index] = builder
+                }
+            }
+        }
+
+        for try await line in bytes.lines {
+            if Task.isCancelled { throw CancellationError() }
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            if trimmed.hasPrefix("data:") {
+                sawEvent = true
+                let payload = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                if payload.isEmpty { continue }
+                if payload == "[DONE]" { break }
+                guard let root = Self.jsonObject(payload) else { continue }
+                if let choices = root["choices"] as? [[String: Any]],
+                   let delta = choices.first?["delta"] as? [String: Any] {
+                    applyDelta(delta)
+                }
+            } else if !sawEvent && trimmed.hasPrefix("{") {
+                jsonBuffer += trimmed
+            }
+        }
+
+        if !sawEvent, !jsonBuffer.isEmpty, let data = jsonBuffer.data(using: .utf8) {
+            let fallback = try Self.parseChatResponse(data)
+            content = fallback.content ?? content
+            reasoning = fallback.reasoning ?? reasoning
+            updateStreaming(messageIndex: messageIndex, text: content, reasoning: reasoning)
+            if let calls = fallback.toolCalls {
+                for (index, call) in calls.enumerated() {
+                    toolBuilders[index] = ToolCallBuilder(id: call.id, name: call.name, arguments: call.argumentsJSON)
+                }
+            }
+        }
+
+        let toolCalls: [ToolCall] = toolBuilders
+            .sorted { $0.key < $1.key }
+            .compactMap { _, builder in
+                guard !builder.name.isEmpty else { return nil }
+                let id = builder.id.isEmpty ? UUID().uuidString : builder.id
+                let args = builder.arguments.isEmpty ? "{}" : builder.arguments
+                return ToolCall(id: id, name: builder.name, argumentsJSON: args)
+            }
+
+        return ChatResponse(
+            content: content,
+            reasoning: reasoning,
+            toolCalls: toolCalls.isEmpty ? nil : toolCalls
+        )
+    }
+
+    private func updateStreaming(messageIndex: Int, text: String, reasoning: String) {
+        guard messages.indices.contains(messageIndex) else { return }
+        messages[messageIndex].text = text
+        messages[messageIndex].reasoning = reasoning
+    }
+
+    private static func parseChatResponse(_ data: Data) throws -> ChatResponse {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = root["choices"] as? [[String: Any]],
               let first = choices.first,
@@ -390,6 +554,7 @@ final class AgentStore: ObservableObject {
         }
 
         let content = message["content"] as? String
+        let reasoning = (message["reasoning_content"] as? String) ?? (message["reasoning"] as? String)
         var toolCalls: [ToolCall] = []
         if let rawTools = message["tool_calls"] as? [[String: Any]] {
             for item in rawTools {
@@ -410,7 +575,12 @@ final class AgentStore: ObservableObject {
                 toolCalls.append(ToolCall(id: id, name: name, argumentsJSON: args))
             }
         }
-        return ChatResponse(content: content, toolCalls: toolCalls.isEmpty ? nil : toolCalls)
+        return ChatResponse(content: content, reasoning: reasoning, toolCalls: toolCalls.isEmpty ? nil : toolCalls)
+    }
+
+    private static func jsonObject(_ raw: String) -> [String: Any]? {
+        guard let data = raw.data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
     private static func parseToolCall(_ call: ToolCall) -> (AgentAction?, String) {

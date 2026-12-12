@@ -11,7 +11,9 @@ struct BrowserChrome: View {
     var body: some View {
         ZStack {
             webStack
-            if !model.proxyReady && !model.activeTab.isStartPage {
+            if !model.proxyReady && !model.activeTab.isStartPage && !model.activeTab.showsContent {
+                // 页面已经显示出来时，线路抖动不要用全屏遮罩盖住内容，
+                // 只在顶栏下面给一条窄提示；否则会像「网页卡住了」。
                 proxyNotReadyOverlay
             } else if case .failed(let message) = model.activeTab.phase, !model.activeTab.isStartPage {
                 statusOverlay(title: "网页没有打开", message: message, retry: true)
@@ -20,6 +22,7 @@ struct BrowserChrome: View {
             if model.isEditingAddress && !addressDraft.isEmpty {
                 suggestionsOverlay
             }
+
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -36,6 +39,11 @@ struct BrowserChrome: View {
             }
         }
         .background(Color(.systemBackground).ignoresSafeArea())
+        .overlay(alignment: .leading) {
+            if model.showSidebar {
+                sidebarOverlay
+            }
+        }
         .overlay(alignment: .top) {
             if let banner = model.banner {
                 Text(banner)
@@ -97,6 +105,9 @@ struct BrowserChrome: View {
         .onChange(of: model.routes.mode) { _, _ in
             model.refreshGoogleAvatarIfNeeded()
             model.ensureStartPageLogos()
+            if !model.activeTab.isStartPage, model.proxyReady {
+                model.issue(.reload)
+            }
         }
         .onChange(of: model.googleAccount.isSignedIn) { _, signed in
             if signed {
@@ -139,6 +150,15 @@ struct BrowserChrome: View {
     private var topChrome: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
+                Button(action: openSidebar) {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("打开侧边栏")
+
                 addressCapsule
                     .frame(maxWidth: .infinity)
                 agentChromeButton
@@ -157,12 +177,46 @@ struct BrowserChrome: View {
             ProgressLine()
                 .environmentObject(model.progress)
                 .frame(height: 2)
+
+            if !model.proxyReady, model.activeTab.showsContent {
+                proxyReconnectStrip
+            }
         }
         .background {
             Rectangle()
                 .fill(.bar)
                 .ignoresSafeArea(edges: .top)
         }
+    }
+
+    /// 页面已经显示出来、但线路断开时的窄提示，不遮挡内容。
+    private var proxyReconnectStrip: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.caption2.weight(.semibold))
+            Text(model.routes.isConnecting ? "代理重连中，当前显示的是断开前的内容" : "代理未就绪，当前显示的是断开前的内容")
+                .font(.caption)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if model.routes.upstreamMissing && !model.routes.isConnecting {
+                Button("立即重连") {
+                    Task { await model.routes.retryNow() }
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.plain)
+            } else {
+                Button("查看") {
+                    openSidebar()
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.plain)
+            }
+        }
+        .foregroundStyle(.orange)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity)
+        .background(Color.orange.opacity(0.12))
     }
 
     private var agentChromeButton: some View {
@@ -357,9 +411,6 @@ struct BrowserChrome: View {
                     Label("分享链接", systemImage: "square.and.arrow.up")
                 }
                 .disabled(model.activeTab.isStartPage)
-                Button { model.showHistory = true } label: { Label("历史记录", systemImage: "clock") }
-                Button { model.showDownloads = true } label: { Label("下载内容", systemImage: "arrow.down.circle") }
-                Button { model.showBookmarks = true } label: { Label("书签", systemImage: "bookmark") }
                 Divider()
                 Button {
                     if model.activeTab.translated {
@@ -383,8 +434,6 @@ struct BrowserChrome: View {
                     Label(model.activeTab.desktopMode ? "手机版网站" : "桌面版网站", systemImage: "desktopcomputer")
                 }
                 .disabled(model.activeTab.isStartPage)
-                Divider()
-                Button { model.showSettings = true } label: { Label("设置", systemImage: "gearshape") }
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 18, weight: .semibold))
@@ -467,6 +516,32 @@ struct BrowserChrome: View {
         }
     }
 
+    private var sidebarOverlay: some View {
+        ZStack(alignment: .leading) {
+            Color.black.opacity(0.28)
+                .ignoresSafeArea()
+                .onTapGesture { closeSidebar() }
+                .transition(.opacity)
+
+            SidebarView(googleAccount: model.googleAccount, onClose: closeSidebar)
+                .transition(.move(edge: .leading))
+        }
+    }
+
+    private func openSidebar() {
+        addressFocused = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        withAnimation(.snappy(duration: 0.28)) {
+            model.showSidebar = true
+        }
+    }
+
+    private func closeSidebar() {
+        withAnimation(.easeOut(duration: 0.22)) {
+            model.showSidebar = false
+        }
+    }
+
     private var proxyNotReadyOverlay: some View {
         VStack(spacing: 12) {
             Text(model.routes.isConnecting ? "正在连接代理…" : "代理还没有就绪")
@@ -481,13 +556,21 @@ struct BrowserChrome: View {
                 .multilineTextAlignment(.center)
             HStack(spacing: 10) {
                 if model.routes.mode == .ssh || model.routes.mode == .smart {
-                    Button {
-                        Task { await model.routes.retryNow() }
-                    } label: {
-                        Label(model.routes.isConnecting ? "连接中…" : "重新连接", systemImage: "arrow.clockwise")
+                    if model.routes.isConnecting {
+                        Button {
+                            model.routes.disconnect()
+                        } label: {
+                            Label("停止连接", systemImage: "stop.fill")
+                        }
+                        .buttonStyle(.bordered)
+                    } else {
+                        Button {
+                            Task { await model.routes.retryNow() }
+                        } label: {
+                            Label("重新连接", systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.routes.isConnecting)
                 }
                 Button("打开代理设置") {
                     model.showSettings = true
@@ -632,6 +715,20 @@ struct StartPageView: View {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 22) {
                     HStack(spacing: 10) {
+                        Button {
+                            withAnimation(.snappy(duration: 0.28)) {
+                                model.showSidebar = true
+                            }
+                        } label: {
+                            Image(systemName: "line.3.horizontal")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(primaryText)
+                                .frame(width: 34, height: 34)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("打开侧边栏")
+
                         Spacer()
                         Button {
                             model.showAgent = true
@@ -998,6 +1095,7 @@ struct AgentChatSheet: View {
     @State private var draft = ""
     @FocusState private var inputFocused: Bool
     @State private var pageContext = AgentPageContext(title: "", url: nil, text: "")
+    @State private var sendTask: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -1007,7 +1105,7 @@ struct AgentChatSheet: View {
                         LazyVStack(alignment: .leading, spacing: 12) {
                             contextBanner
                             if agent.messages.isEmpty {
-                                Text("可以问当前网页的内容，也可以让我搜索或打开网址。")
+                                Text("可以问当前网页的内容，也可以让我搜索或打开网址。支持流式输出、思考过程和 Markdown。")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1017,10 +1115,10 @@ struct AgentChatSheet: View {
                                 AgentBubble(message: message)
                                     .id(message.id)
                             }
-                            if agent.isBusy {
+                            if agent.isBusy, agent.messages.last?.isStreaming != true {
                                 HStack(spacing: 8) {
                                     ProgressView()
-                                    Text("思考中…")
+                                    Text("正在处理…")
                                         .font(.footnote)
                                         .foregroundStyle(.secondary)
                                 }
@@ -1029,10 +1127,10 @@ struct AgentChatSheet: View {
                         }
                         .padding(16)
                     }
-                    .onChange(of: agent.messages.count) { _, _ in
-                        if let last = agent.messages.last?.id {
-                            withAnimation { proxy.scrollTo(last, anchor: .bottom) }
-                        }
+                    .onChange(of: agent.messages) { _, messages in
+                        guard let last = messages.last?.id else { return }
+                        // 流式输出时每个增量都会触发，这里不加动画，避免一直抖。
+                        proxy.scrollTo(last, anchor: .bottom)
                     }
                     .onChange(of: agent.isBusy) { _, busy in
                         if busy {
@@ -1053,6 +1151,7 @@ struct AgentChatSheet: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button("清空对话", role: .destructive) {
+                            sendTask?.cancel()
                             agent.clearConversation()
                         }
                         Button("打开设置") {
@@ -1070,6 +1169,9 @@ struct AgentChatSheet: View {
         .preferredColorScheme(model.preferredColorScheme)
         .task {
             pageContext = await model.requestPageContext()
+        }
+        .onDisappear {
+            sendTask?.cancel()
         }
     }
 
@@ -1109,14 +1211,25 @@ struct AgentChatSheet: View {
                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .disabled(agent.isBusy)
 
-            Button {
-                send()
-            } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 30))
-                    .symbolRenderingMode(.hierarchical)
+            if agent.isBusy {
+                Button {
+                    sendTask?.cancel()
+                } label: {
+                    Image(systemName: "stop.circle.fill")
+                        .font(.system(size: 30))
+                        .symbolRenderingMode(.hierarchical)
+                }
+                .accessibilityLabel("停止生成")
+            } else {
+                Button {
+                    send()
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 30))
+                        .symbolRenderingMode(.hierarchical)
+                }
+                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .disabled(agent.isBusy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -1127,7 +1240,8 @@ struct AgentChatSheet: View {
         let text = draft
         draft = ""
         inputFocused = false
-        Task {
+        sendTask?.cancel()
+        sendTask = Task {
             if pageContext.title.isEmpty && pageContext.text.isEmpty {
                 pageContext = await model.requestPageContext()
             }
@@ -1136,6 +1250,7 @@ struct AgentChatSheet: View {
                 page: pageContext,
                 proxySpec: model.activeProxySpec,
                 proxyExpected: model.proxyExpected,
+                proxyReady: model.proxyReady,
                 perform: { action in
                     await model.performAgentAction(action)
                 }
@@ -1148,16 +1263,50 @@ private struct AgentBubble: View {
     let message: AgentChatMessage
 
     var body: some View {
-        HStack {
-            if message.role == .user { Spacer(minLength: 36) }
-            Text(message.text)
-                .font(.body)
-                .foregroundStyle(foreground)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .frame(maxWidth: 320, alignment: message.role == .user ? .trailing : .leading)
-            if message.role != .user { Spacer(minLength: 36) }
+        HStack(alignment: .top) {
+            if message.role == .user { Spacer(minLength: 28) }
+
+            VStack(alignment: .leading, spacing: 8) {
+                if message.role == .assistant, !message.reasoning.isEmpty {
+                    AgentReasoningPanel(text: message.reasoning, streaming: message.isStreaming && message.text.isEmpty)
+                }
+
+                if message.role == .assistant {
+                    if message.text.isEmpty && message.isStreaming {
+                        Text("…")
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        AgentMarkdownView(text: message.text)
+                            .foregroundStyle(.primary)
+                    }
+                    if message.isStreaming {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text("输出中…")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if message.failed {
+                        Label("这次没有完整回复", systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                } else {
+                    Text(message.text)
+                        .font(.body)
+                        .foregroundStyle(foreground)
+                        .textSelection(.enabled)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .frame(maxWidth: message.role == .user ? 300 : 520, alignment: .leading)
+
+            if message.role != .user { Spacer(minLength: 16) }
         }
     }
 
@@ -1175,6 +1324,45 @@ private struct AgentBubble: View {
         case .assistant: return .primary
         case .systemNote: return .primary
         }
+    }
+}
+
+private struct AgentReasoningPanel: View {
+    let text: String
+    let streaming: Bool
+    @State private var expanded = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "brain")
+                        .font(.caption)
+                    Text(streaming ? "正在思考…" : "思考过程")
+                        .font(.caption.weight(.medium))
+                    Spacer(minLength: 8)
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                }
+                .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                ScrollView(showsIndicators: false) {
+                    Text(text)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 220)
+            }
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 

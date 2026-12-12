@@ -20,6 +20,12 @@ struct BrowserTab: Identifiable, Equatable {
     /// 从上次会话恢复、还没真正加载过的标签页。
     var needsLoad: Bool = false
 
+    /// 页面已经渲染过内容；此时线路抖动不要再用全屏遮罩盖住它。
+    var showsContent: Bool {
+        if case .ready = phase { return !needsLoad }
+        return false
+    }
+
     static func startPage(incognito: Bool = false) -> BrowserTab {
         BrowserTab(
             id: UUID(),
@@ -129,6 +135,7 @@ final class BrowserModel: ObservableObject {
     @Published var tabs: [BrowserTab]
     @Published var activeTabID: UUID
     @Published var recentlyClosed: [ClosedTabRecord] = []
+    @Published var showSidebar = false
     @Published var showTabs = false
     @Published var showBookmarks = false
     @Published var showHistory = false
@@ -162,6 +169,8 @@ final class BrowserModel: ObservableObject {
     private var bannerTask: Task<Void, Never>?
     /// 把拦截器的变化转发给界面，确保开关后网页立即重新安装规则。
     private var blockerObserver: AnyCancellable?
+    /// 代理状态（连接中/已连上/断开）也要能触发主界面重算。
+    private var routesObserver: AnyCancellable?
     /// 标签页会话自动保存。
     private var sessionSink: AnyCancellable?
     private var backgroundSink: AnyCancellable?
@@ -211,6 +220,9 @@ final class BrowserModel: ObservableObject {
         // 启动时预编译内置拦截规则，避免第一次导航时还没装上规则。
         Task { await blocker.ensureCompiled() }
         blockerObserver = blocker.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        routesObserver = routes.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
         // 标签页在关闭 App 后仍然保留（无痕标签页除外）。
@@ -326,6 +338,12 @@ final class BrowserModel: ObservableObject {
     }
 
     func navigate(to url: URL) {
+        // Fail closed：线路没就绪时不要先把地址和标题改成目标网址，
+        // 更不能悄悄用直连把它打开。
+        guard !(proxyExpected && !proxyReady) else {
+            flash("线路还没有就绪，等代理连上后再打开。", good: false)
+            return
+        }
         updateActive {
             $0.url = url
             $0.addressText = url.absoluteString
@@ -339,6 +357,10 @@ final class BrowserModel: ObservableObject {
     }
 
     func openURL(_ url: URL, inNewTab: Bool = false, incognito: Bool? = nil) {
+        guard !(proxyExpected && !proxyReady) else {
+            flash("线路还没有就绪，等代理连上后再打开。", good: false)
+            return
+        }
         let useIncognito = incognito ?? activeTab.isIncognito
         if inNewTab {
             let tab = BrowserTab.page(url: url, incognito: useIncognito)

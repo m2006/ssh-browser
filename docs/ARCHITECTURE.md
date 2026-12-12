@@ -20,6 +20,7 @@ SSHBrowserApp
 
 BrowserChrome (SwiftUI)
  ├─ 地址栏 / 工具栏 / 状态覆盖层
+ ├─ SidebarView：账号、线路状态、智能体 / 书签 / 历史 / 下载 / 设置
  ├─ 每个标签一个 BrowserWebView (UIViewRepresentable → WKWebView)
  └─ Sheets：设置、标签、书签、历史、下载、智能体、插件
 ```
@@ -41,6 +42,8 @@ BrowserChrome (SwiftUI)
 - `snapshotJPEG`（标签切换时的占位图）
 
 `BrowserChrome` 为每个标签创建一个 `BrowserWebView`，通过 `.opacity` + `.allowsHitTesting` 切换显示，避免频繁销毁重建 WebView。
+
+线路变化不会重建 WebView：`RouteCenter` 对外始终暴露同一个本地 SOCKS 端口（`frontPort`），SSH 连上/断开只更新分流器的上游。这样 WKWebView 的 `proxyConfigurations` 不会随每次重连变化，避开 WebKit 连接池复用旧端口的问题。
 
 普通标签页会写入 `lan.browser.session.tabs`：网址、标题、桌面版设置和当前标签下标。冷启动时恢复为「待加载」状态：当前标签等代理就绪后加载，其它标签在第一次选中时才加载；无痕标签页不落盘。
 
