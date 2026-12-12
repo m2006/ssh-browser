@@ -8,47 +8,13 @@ struct VoiceOverlayView: View {
     @EnvironmentObject private var profiles: AgentProfileStore
 
     var body: some View {
-        ZStack {
-            edgeGlow
-                .allowsHitTesting(false)
-
-            VStack {
-                Spacer(minLength: 0)
-                dock
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 10)
+        VStack {
+            Spacer(minLength: 0)
+            dock
         }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 10)
         .transition(.opacity)
-    }
-
-    private var edgeGlow: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
-            let angle = Angle.degrees(context.date.timeIntervalSinceReferenceDate * 65)
-            GeometryReader { _ in
-                RoundedRectangle(cornerRadius: 34, style: .continuous)
-                    .stroke(
-                        AngularGradient(
-                            gradient: Gradient(colors: [
-                                Color.clear,
-                                Color.accentColor.opacity(0.7),
-                                Color.cyan.opacity(0.8),
-                                Color.purple.opacity(0.65),
-                                Color.clear
-                            ]),
-                            center: .center,
-                            angle: angle
-                        ),
-                        lineWidth: 3
-                    )
-                    .blur(radius: 7)
-                    .padding(5)
-
-                RoundedRectangle(cornerRadius: 34, style: .continuous)
-                    .stroke(Color.accentColor.opacity(0.18), lineWidth: 1)
-                    .padding(5)
-            }
-        }
     }
 
     private var dock: some View {
