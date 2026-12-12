@@ -95,6 +95,13 @@ final class RouteCenter: ObservableObject {
     // Smart routing (direct vs SSH only)
     @Published var smartDefaultAction: SmartRouteAction = .direct
     @Published var smartRules: [SmartRouteRule] = []
+    /// 内置预设：常见国内站点直连，其余走 SSH。手动规则优先。
+    @Published var smartPresetEnabled: Bool {
+        didSet {
+            defaults.set(smartPresetEnabled, forKey: "lan.browser.smart.preset")
+            saveSmartSettings()
+        }
+    }
     @Published private(set) var smartPort: UInt16?
 
     @Published var status = "未连接"
@@ -128,6 +135,11 @@ final class RouteCenter: ObservableObject {
             autoReconnect = true
         } else {
             autoReconnect = UserDefaults.standard.bool(forKey: "lan.browser.route.autoReconnect")
+        }
+        if UserDefaults.standard.object(forKey: "lan.browser.smart.preset") == nil {
+            smartPresetEnabled = true
+        } else {
+            smartPresetEnabled = UserDefaults.standard.bool(forKey: "lan.browser.smart.preset")
         }
         host = UserDefaults.standard.string(forKey: "lan.browser.ssh.host") ?? ""
         portText = UserDefaults.standard.string(forKey: "lan.browser.ssh.port") ?? "22"
@@ -182,9 +194,35 @@ final class RouteCenter: ObservableObject {
         modeWantsSSH && socksPort == nil
     }
 
+    /// 手动规则在前，内置预设在后；同一条规则以手动为准。
+    var effectiveSmartRules: [SmartRouteRule] {
+        smartPresetEnabled ? smartRules + BuiltinRoutes.rules : smartRules
+    }
+
+    /// 开了内置预设时，未命中预设的域名一律走 SSH。
+    var effectiveSmartDefault: SmartRouteAction {
+        smartPresetEnabled ? .proxy : smartDefaultAction
+    }
+
     /// 智能分流是否至少有一条走 SSH 的流量（没有就不需要连 SSH）。
     var smartNeedsSSH: Bool {
-        smartDefaultAction == .proxy || smartRules.contains(where: { $0.action == .proxy })
+        effectiveSmartDefault == .proxy || effectiveSmartRules.contains(where: { $0.action == .proxy })
+    }
+
+    /// 某个 host 最终会走哪条线路（用于「当前网站」快捷开关）。
+    func action(for host: String) -> SmartRouteAction {
+        switch mode {
+        case .direct:
+            return .direct
+        case .ssh:
+            return .proxy
+        case .smart:
+            return SmartProxyRouter.resolve(
+                host: host,
+                rules: effectiveSmartRules,
+                defaultAction: effectiveSmartDefault
+            )
+        }
     }
 
     var proxyExpected: Bool { mode.needsProxyConfig }
@@ -433,7 +471,8 @@ final class RouteCenter: ObservableObject {
         case .smart:
             if let frontPort {
                 let ssh = socksPort != nil ? "SSH 已连接" : "SSH 未连接"
-                status = "智能分流 · 本地 SOCKS \(frontPort) · 默认\(smartDefaultAction.title) · \(ssh) · \(smartRules.count) 条规则"
+                let preset = smartPresetEnabled ? "内置预设+手动\(smartRules.count) 条" : "手动\(smartRules.count) 条"
+                status = "智能分流 · \(preset) · 默认\(effectiveSmartDefault.title) · \(ssh)"
             } else {
                 status = "智能分流未启动"
             }
@@ -453,6 +492,9 @@ final class RouteCenter: ObservableObject {
         smartRules.removeAll { $0.pattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == trimmed }
         smartRules.insert(SmartRouteRule(pattern: trimmed, action: action), at: 0)
         saveSmartSettings()
+        if action == .proxy, mode == .smart, socksPort == nil {
+            Task { await autoConnectIfNeeded() }
+        }
     }
 
     func addSmartRule(pattern: String, action: SmartRouteAction) {
@@ -508,8 +550,8 @@ final class RouteCenter: ObservableObject {
             smartPort = nil
             return
         }
-        let rules = mode == .smart ? smartRules : []
-        let defaultAction: SmartRouteAction = mode == .ssh ? .proxy : smartDefaultAction
+        let rules = mode == .smart ? effectiveSmartRules : []
+        let defaultAction: SmartRouteAction = mode == .ssh ? .proxy : effectiveSmartDefault
         smartRouter.update(rules: rules, defaultAction: defaultAction, upstreamPort: socksPort)
         guard smartPort == nil else { return }
         do {
