@@ -25,8 +25,7 @@ struct SiriEdgeGlowView: View {
             let active = isActive
 
             ZStack {
-                Color.black.opacity(active ? 0.14 : 0)
-                    .ignoresSafeArea()
+                Color.black.opacity(active ? 0.10 : 0)
 
                 ZStack {
                     // 外层：大面积柔光
@@ -74,8 +73,9 @@ struct SiriEdgeGlowView: View {
             }
             .animation(.easeInOut(duration: 0.5), value: phase)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(false)
-        .ignoresSafeArea()
+        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
     }
 
     private var isActive: Bool {

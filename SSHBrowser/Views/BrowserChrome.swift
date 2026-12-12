@@ -24,6 +24,9 @@ struct BrowserChrome: View {
             }
 
             if model.voiceActive {
+                SiriEdgeGlowView(level: model.voice.level, phase: model.voice.phase)
+                    .zIndex(29)
+
                 VoiceOverlayView()
                     .environmentObject(model)
                     .environmentObject(model.agent)
@@ -46,11 +49,6 @@ struct BrowserChrome: View {
             }
         }
         .background(Color(.systemBackground).ignoresSafeArea())
-        .overlay {
-            if model.voiceActive {
-                SiriEdgeGlowView(level: model.voice.level, phase: model.voice.phase)
-            }
-        }
         .overlay(alignment: .leading) {
             if model.showSidebar {
                 sidebarOverlay
