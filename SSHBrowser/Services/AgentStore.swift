@@ -220,7 +220,7 @@ final class AgentStore: ObservableObject {
     }
 
     func deleteSession(_ id: UUID) {
-        sessions.delete(id)
+        sessions.delete(id: id)
         messages = sessions.active.messages
         lastError = nil
     }
