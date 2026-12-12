@@ -6,6 +6,7 @@ struct VoiceOverlayView: View {
     @EnvironmentObject private var model: BrowserModel
     @EnvironmentObject private var agent: AgentStore
     @EnvironmentObject private var profiles: AgentProfileStore
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         VStack {
@@ -28,7 +29,7 @@ struct VoiceOverlayView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(
-                        Color(.secondarySystemBackground),
+                        LanTheme.elevated(scheme),
                         in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                     )
             }
@@ -54,17 +55,17 @@ struct VoiceOverlayView: View {
                         .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(.secondary)
                         .frame(width: 30, height: 30)
-                        .background(Color.primary.opacity(0.06), in: Circle())
+                        .background(LanTheme.chip(scheme), in: Circle())
                 }
                 .accessibilityLabel("结束语音")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(
-                Color(.secondarySystemBackground),
+                LanTheme.elevated(scheme),
                 in: Capsule()
             )
-            .overlay(Capsule().stroke(Color.primary.opacity(0.06), lineWidth: 0.5))
+            .overlay(Capsule().stroke(LanTheme.border(scheme), lineWidth: 0.5))
             .contentShape(Capsule())
             .onTapGesture {
                 model.voice.interrupt()

@@ -162,6 +162,7 @@ final class BrowserModel: ObservableObject {
     let bookmarks: BookmarkStore
     let history: HistoryStore
     let downloads: DownloadStore
+    let fastDownloads = FastDownloadCenter()
     let progress: ProgressStore
     let googleAccount: GoogleAccountStore
     let favicons: FaviconStore
@@ -213,6 +214,7 @@ final class BrowserModel: ObservableObject {
         self.history = HistoryStore()
         self.downloads = DownloadStore()
         self.progress = ProgressStore()
+        fastDownloads.downloadStore = self.downloads
         self.googleAccount = GoogleAccountStore()
         self.favicons = FaviconStore()
         self.agent = AgentStore()

@@ -181,11 +181,14 @@ struct BrowserWebView: UIViewRepresentable {
         case openURL(URL, newTab: Bool)
         case googleIdentity(email: String?, avatarDataURL: String?)
         case pageContext(title: String, url: URL?, text: String)
+        case fastDownload(URL, String?, [String: String])
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
         static let desktopUA =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+        static let mobileUA =
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
         var tabID: UUID
         var onEvent: (WebViewEvent) -> Void
@@ -203,6 +206,7 @@ struct BrowserWebView: UIViewRepresentable {
         /// 同一标签页里每个主机只自动升级一次 http→https，避免重定向循环。
         var upgradedHosts: Set<String> = []
         var redirectCount = 0
+        var fastDownloadHandled: Set<String> = []
 
         var suppressAutoTranslateOnce = false
         var desktopMode = false
@@ -696,6 +700,7 @@ struct BrowserWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             refreshControl?.endRefreshing()
             redirectCount = 0
+            fastDownloadHandled.removeAll()
             emit(.phase(.ready))
             emit(.nav(canBack: webView.canGoBack, canForward: webView.canGoForward))
             if let url = webView.url {
@@ -705,9 +710,6 @@ struct BrowserWebView: UIViewRepresentable {
             Task { await self.autoTranslateIfNeeded(webView) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 self?.captureSnapshot(webView)
-            }
-            if let host = webView.url?.host?.lowercased(), host.contains("google.") || host.contains("youtube.") {
-                Task { await self.probeGoogleIdentity(webView) }
             }
         }
 
@@ -768,7 +770,18 @@ struct BrowserWebView: UIViewRepresentable {
                 return
             }
             if navigationAction.shouldPerformDownload {
-                decisionHandler(.download)
+                if let url = navigationAction.request.url,
+                   let scheme = url.scheme?.lowercased(),
+                   (scheme == "http" || scheme == "https") {
+                    decisionHandler(.cancel)
+                    emitFastDownload(
+                        url: url,
+                        suggestedName: url.lastPathComponent.isEmpty ? nil : url.lastPathComponent,
+                        webView: webView
+                    )
+                } else {
+                    decisionHandler(.download)
+                }
             } else {
                 decisionHandler(.allow)
             }
@@ -787,10 +800,41 @@ struct BrowserWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-            if navigationResponse.canShowMIMEType == false {
+            if navigationResponse.canShowMIMEType == false,
+               let url = navigationResponse.response.url,
+               let scheme = url.scheme?.lowercased(),
+               scheme == "http" || scheme == "https" {
+                decisionHandler(.cancel)
+                emitFastDownload(url: url, suggestedName: navigationResponse.response.suggestedFilename, webView: webView)
+            } else if navigationResponse.canShowMIMEType == false {
                 decisionHandler(.download)
             } else {
                 decisionHandler(.allow)
+            }
+        }
+
+        private func emitFastDownload(url: URL, suggestedName: String?, webView: WKWebView) {
+            let key = url.absoluteString
+            guard !fastDownloadHandled.contains(key) else { return }
+            fastDownloadHandled.insert(key)
+            let referer = webView.url?.absoluteString
+            let host = url.host?.lowercased() ?? ""
+            let userAgent = webView.customUserAgent ?? Self.mobileUA
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
+                var headers: [String: String] = [:]
+                if let referer { headers["Referer"] = referer }
+                if !userAgent.isEmpty { headers["User-Agent"] = userAgent }
+                let relevant = cookies.filter { cookie in
+                    let domain = cookie.domain.lowercased()
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                    return host == domain || host.hasSuffix("." + domain)
+                }
+                if !relevant.isEmpty {
+                    headers["Cookie"] = relevant
+                        .map { "\($0.name)=\($0.value)" }
+                        .joined(separator: "; ")
+                }
+                self?.emit(.fastDownload(url, suggestedName, headers))
             }
         }
 

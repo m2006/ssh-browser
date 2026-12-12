@@ -23,7 +23,7 @@ struct TabsSheet: View {
                 }
                 .padding(16)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(LanBackground())
             .navigationTitle("标签页")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -63,6 +63,7 @@ struct TabsSheet: View {
 }
 
 private struct TabCard: View {
+    @Environment(\.colorScheme) private var scheme
     let tab: BrowserTab
     var onSelect: () -> Void
     var onClose: () -> Void
@@ -78,7 +79,7 @@ private struct TabCard: View {
                                 .scaledToFill()
                         } else {
                             ZStack {
-                                Color(.secondarySystemBackground)
+                                LanTheme.surface(scheme)
                                 Image(systemName: tab.isStartPage ? "plus.square.on.square" : "globe")
                                     .font(.largeTitle)
                                     .foregroundStyle(.tertiary)
@@ -118,7 +119,7 @@ private struct TabCard: View {
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(tab.isIncognito ? Color.black.opacity(0.35) : Color(.secondarySystemBackground))
+                .background(tab.isIncognito ? Color.black.opacity(0.35) : LanTheme.surface(scheme))
             }
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
@@ -165,6 +166,7 @@ struct BookmarksSheet: View {
                     }
                 }
             }
+            .lanFormBackground()
             .navigationTitle("书签")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -225,6 +227,7 @@ struct HistorySheet: View {
                     }
                 }
             }
+            .lanFormBackground()
             .navigationTitle("历史记录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -254,39 +257,79 @@ struct HistorySheet: View {
 
 struct DownloadsSheet: View {
     @EnvironmentObject private var model: BrowserModel
+    @EnvironmentObject private var fastDownloads: FastDownloadCenter
     @Environment(\.dismiss) private var dismiss
     @State private var sharePath: URL?
+    @State private var newURL = ""
 
     var body: some View {
         NavigationStack {
             List {
-                if model.downloads.items.isEmpty {
-                    ContentUnavailableView("还没有下载内容", systemImage: "arrow.down.circle", description: Text("网页里的下载会出现在这里。"))
-                } else {
-                    ForEach(model.downloads.items) { item in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(item.fileName)
-                                Text(byteText(item.byteCount))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("分享") {
-                                sharePath = URL(fileURLWithPath: item.localPath)
-                            }
+                Section {
+                    HStack(spacing: 8) {
+                        TextField("粘贴 http/https 下载链接", text: $newURL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        Button("下载") {
+                            startNewDownload()
                         }
-                        .swipeActions {
-                            Button(role: .destructive) {
-                                model.downloads.remove(item.id)
-                            } label: {
-                                Label("删除", systemImage: "trash")
+                        .disabled(newURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                } footer: {
+                    Text("支持多连接分段下载、暂停和继续；下载完成后会出现在下面。")
+                }
+
+                if !fastDownloads.jobs.isEmpty {
+                    Section("正在下载") {
+                        ForEach(fastDownloads.jobs) { job in
+                            FastDownloadRow(
+                                job: job,
+                                onPause: { fastDownloads.pause(job.id) },
+                                onResume: {
+                                    fastDownloads.resume(job.id, proxySpec: model.activeProxySpec)
+                                },
+                                onCancel: { fastDownloads.cancel(job.id) }
+                            )
+                        }
+                    }
+                }
+
+                Section("已完成") {
+                    if model.downloads.items.isEmpty {
+                        ContentUnavailableView(
+                            "还没有下载内容",
+                            systemImage: "arrow.down.circle",
+                            description: Text("网页里的下载会出现在这里。")
+                        )
+                    } else {
+                        ForEach(model.downloads.items) { item in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(item.fileName)
+                                        .lineLimit(1)
+                                    Text(byteText(item.byteCount))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("分享") {
+                                    sharePath = URL(fileURLWithPath: item.localPath)
+                                }
+                            }
+                            .swipeActions {
+                                Button(role: .destructive) {
+                                    model.downloads.remove(item.id)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
                             }
                         }
                     }
                 }
             }
-            .navigationTitle("下载内容")
+            .lanFormBackground()
+            .navigationTitle("下载")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -310,11 +353,122 @@ struct DownloadsSheet: View {
         .preferredColorScheme(model.preferredColorScheme)
     }
 
+    private func startNewDownload() {
+        let text = newURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: text),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.host != nil else {
+            model.flash("下载链接无效", good: false)
+            return
+        }
+        fastDownloads.enqueue(
+            url: url,
+            headers: [:],
+            proxySpec: model.activeProxySpec
+        )
+        newURL = ""
+    }
+
     private func byteText(_ count: Int64) -> String {
         if count <= 0 { return "大小未知" }
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: count)
+        return ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
+    }
+}
+
+private struct FastDownloadRow: View {
+    let job: FastDownloadJob
+    var onPause: () -> Void
+    var onResume: () -> Void
+    var onCancel: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(job.fileName)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                Spacer()
+                Text(stateText)
+                    .font(.caption2)
+                    .foregroundStyle(stateColor)
+                    .lineLimit(1)
+            }
+
+            if job.totalBytes > 0 {
+                ProgressView(value: job.progress)
+                    .tint(Color.accentColor)
+            } else {
+                ProgressView()
+                    .tint(Color.accentColor)
+            }
+
+            HStack(spacing: 10) {
+                Text(byteText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                if job.speed > 0 {
+                    Text("\(speedText)/s")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if job.supportsRanges {
+                    Text("\(job.connections) 连接")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer()
+                controls
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private var controls: some View {
+        switch job.state {
+        case .downloading, .preparing, .queued:
+            Button(action: onPause) {
+                Image(systemName: "pause.fill")
+            }
+            .buttonStyle(.borderless)
+        case .paused, .failed(_):
+            Button(action: onResume) {
+                Image(systemName: "play.fill")
+            }
+            .buttonStyle(.borderless)
+        }
+        Button(role: .destructive, action: onCancel) {
+            Image(systemName: "xmark")
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private var stateText: String {
+        switch job.state {
+        case .queued, .preparing, .downloading, .paused:
+            return job.state.title
+        case .failed(let message):
+            return message
+        }
+    }
+
+    private var stateColor: Color {
+        if case .failed = job.state { return .orange }
+        if job.state == .paused { return .secondary }
+        return .secondary
+    }
+
+    private var byteText: String {
+        if job.totalBytes > 0 {
+            return "\(ByteCountFormatter.string(fromByteCount: job.receivedBytes, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: job.totalBytes, countStyle: .file))"
+        }
+        return ByteCountFormatter.string(fromByteCount: job.receivedBytes, countStyle: .file)
+    }
+
+    private var speedText: String {
+        ByteCountFormatter.string(fromByteCount: job.speed, countStyle: .file)
     }
 }
 
@@ -348,7 +502,7 @@ struct SettingsSheet: View {
                 .padding(.top, 10)
                 .padding(.bottom, 28)
             }
-            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .background(LanBackground())
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -590,6 +744,7 @@ struct SecuritySettingsView: View {
                 Text("首次连接会记录服务器指纹，之后每次连接都会比对。如果服务器密钥被换掉，连接会被拒绝，防止中间人冒充。")
             }
         }
+        .lanFormBackground()
         .navigationTitle("连接安全")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("清除主机指纹？", isPresented: $confirmForget, titleVisibility: .visible) {
@@ -650,6 +805,7 @@ struct BlockingSettingsView: View {
                 }
             }
         }
+        .lanFormBackground()
         .navigationTitle("广告与追踪拦截")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -798,6 +954,7 @@ struct ProxySettingsView: View {
                 }
             }
         }
+        .lanFormBackground()
         .navigationTitle("服务器与线路")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -905,6 +1062,7 @@ struct StartPageSettingsView: View {
                 Text("新标签页中间可以切换搜索引擎；这里的快捷方式可以自己增删改名。")
             }
         }
+        .lanFormBackground()
         .navigationTitle("新标签页主题")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: photoItem) { _, item in
@@ -1047,6 +1205,7 @@ struct SearchEngineSettingsView: View {
                 Text("模板示例：https://www.example.com/search?q=%s 或使用 {searchTerms}。添加后会尝试抓取该站点自己的 favicon（走当前线路）。")
             }
         }
+        .lanFormBackground()
         .navigationTitle("搜索引擎")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { model.ensureStartPageLogos() }
@@ -1209,6 +1368,7 @@ struct AgentSettingsView: View {
                 }
             }
         }
+        .lanFormBackground()
         .navigationTitle("智能体")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

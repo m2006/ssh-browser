@@ -4,6 +4,7 @@ import SwiftUI
 struct SidebarView: View {
     @EnvironmentObject private var model: BrowserModel
     @EnvironmentObject private var routes: RouteCenter
+    @Environment(\.colorScheme) private var scheme
     var onClose: () -> Void
 
     init(onClose: @escaping () -> Void) {
@@ -54,8 +55,7 @@ struct SidebarView: View {
         .frame(width: 300)
         .frame(maxHeight: .infinity, alignment: .top)
         .background {
-            Color(.systemBackground)
-                .ignoresSafeArea()
+            LanBackground()
         }
         .overlay(alignment: .trailing) {
             Rectangle()
@@ -128,7 +128,7 @@ struct SidebarView: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(LanTheme.surface(scheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 12)
