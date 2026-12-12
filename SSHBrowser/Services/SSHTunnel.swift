@@ -64,11 +64,24 @@ final class RouteCenter: ObservableObject {
             if mode != .ssh {
                 suppressAutoConnect = false
             }
-            cancelReconnect()
-            hadConnection = false
+            if modeWantsSSH {
+                // 从「我的 SSH」切到「智能分流」时 SSH 可能还要用，
+                // 不要取消正在进行的连接或重连。
+                refreshStatusForCurrentMode()
+            } else {
+                connectGeneration += 1
+                hadConnection = false
+                cancelReconnect()
+                // 不用代理时立刻关掉 SSH，省电也避免残留的死连接。
+                tunnel.stop()
+                socksPort = nil
+                refreshStatusForCurrentMode()
+            }
             persist()
-            refreshStatusForCurrentMode()
             apply()
+            if modeWantsSSH {
+                Task { await autoConnectIfNeeded() }
+            }
         }
     }
 
@@ -105,6 +118,8 @@ final class RouteCenter: ObservableObject {
     private var reconnectTask: Task<Void, Never>?
     private var reconnectAttempt = 0
     private var healthTask: Task<Void, Never>?
+    /// 每次连接 / 断开都会 +1，旧连接的结果直接丢弃，避免「断开后又被连上」。
+    private var connectGeneration = 0
 
     init(gate: RouteGate = RouteGate()) {
         self.gate = gate
@@ -144,18 +159,27 @@ final class RouteCenter: ObservableObject {
 
     var modeSummary: String { mode.title }
 
+    /// 本地分流器：SSH 和智能分流都通过它对外提供**固定端口**。
+    /// 端口不随 SSH 重连变化，WKWebView 的连接池不会拿着旧端口转圈。
+    var frontPort: UInt16? { smartPort }
+
     /// Fail-closed: selected proxy must be ready before any page load.
     var proxyReady: Bool {
         switch mode {
         case .direct:
             return true
         case .ssh:
-            return socksPort != nil
+            return frontPort != nil && socksPort != nil
         case .smart:
             // 本地分流器起来即可；SSH 没连上时，只有规则命中「走 SSH」的域名失败，
             // 直连域名照常打开（按域名的 fail-closed）。
-            return smartPort != nil
+            return frontPort != nil
         }
+    }
+
+    /// 选中的线路需要 SSH，但还没连上。
+    var upstreamMissing: Bool {
+        modeWantsSSH && socksPort == nil
     }
 
     /// 智能分流是否至少有一条走 SSH 的流量（没有就不需要连 SSH）。
@@ -169,12 +193,9 @@ final class RouteCenter: ObservableObject {
         switch mode {
         case .direct:
             return nil
-        case .ssh:
-            guard let socksPort else { return nil }
-            return .localSocks(socksPort)
-        case .smart:
-            guard let smartPort else { return nil }
-            return .localSocks(smartPort)
+        case .ssh, .smart:
+            guard let frontPort else { return nil }
+            return .localSocks(frontPort)
         }
     }
 
@@ -183,9 +204,12 @@ final class RouteCenter: ObservableObject {
         case .direct:
             return ""
         case .ssh:
-            return "打开设置 → 代理，填写你自己的 SSH 服务器并连接。选了「我的 SSH」时不会直连目标网站。"
+            if frontPort == nil {
+                return "本地转发没启动。打开设置 → 代理检查配置，或重新选择一次线路。"
+            }
+            return "还没有连上你自己的 SSH 服务器。到设置 → 代理里连接，或在下面重试。连上之前不会直连目标网站。"
         case .smart:
-            if smartPort == nil {
+            if frontPort == nil {
                 return "智能分流的本地转发还没启动。打开设置 → 代理检查规则，或稍后再试。"
             }
             return ""
@@ -205,7 +229,6 @@ final class RouteCenter: ObservableObject {
 
     func autoConnectIfNeeded() async {
         guard canAutoConnect else { return }
-        status = "正在自动连接…"
         await connect(automatic: true)
     }
 
@@ -228,6 +251,8 @@ final class RouteCenter: ObservableObject {
     func connect(automatic: Bool = false) async {
         guard modeWantsSSH else { return }
         guard !isConnecting else { return }
+        connectGeneration += 1
+        let generation = connectGeneration
         // 手动连接时顺手取消排队中的自动重连；如果是自动重连任务本身，
         // 它已经先把 reconnectTask 置空，这里不会误取消自己。
         reconnectTask?.cancel()
@@ -237,6 +262,11 @@ final class RouteCenter: ObservableObject {
             suppressAutoConnect = false
         }
         isConnecting = true
+        // 连接期间先把旧端口摘掉，WebView 会显示「正在连接」，而不是拿着死端口转圈。
+        if socksPort != nil {
+            socksPort = nil
+            apply()
+        }
         defer { isConnecting = false }
         let port = Int(portText) ?? 22
         if !automatic {
@@ -252,6 +282,11 @@ final class RouteCenter: ObservableObject {
                 password: password,
                 privateKey: privateKey
             )
+            guard generation == connectGeneration else {
+                // 连接过程中用户断开或切了线路，丢弃这次结果。
+                tunnel.stop()
+                return
+            }
             socksPort = local
             hadConnection = true
             reconnectAttempt = 0
@@ -259,10 +294,11 @@ final class RouteCenter: ObservableObject {
             try? KeychainStore.save(privateKey, account: "ssh-key")
             hostKeyFingerprint = SSHTunnel.storedFingerprint(for: host.trimmingCharacters(in: .whitespacesAndNewlines))
             persist()
-            status = automatic ? "已自动连上，本地 SOCKS \(local)" : "已连上，本地 SOCKS \(local)"
+            status = automatic ? "已自动连上" : "已连上"
             apply()
             startHealthMonitor()
         } catch {
+            guard generation == connectGeneration else { return }
             socksPort = nil
             status = automatic
                 ? "自动连接失败：\(error.localizedDescription)"
@@ -278,6 +314,7 @@ final class RouteCenter: ObservableObject {
     func disconnect() {
         suppressAutoConnect = true
         hadConnection = false
+        connectGeneration += 1
         cancelReconnect()
         tunnel.stop()
         socksPort = nil
@@ -295,6 +332,8 @@ final class RouteCenter: ObservableObject {
     private func handleTunnelDrop() {
         guard modeWantsSSH else { return }
         guard socksPort != nil else { return }
+        // 让任何还没结束的连接尝试作废，避免它随后又把一个死端口写回来。
+        connectGeneration += 1
         stopHealthMonitor()
         socksPort = nil
         apply()
@@ -336,15 +375,26 @@ final class RouteCenter: ObservableObject {
     }
 
     /// 兜底：个别网络切换不会立刻触发 NIO 的 closeFuture，定时检查一次。
+    /// 每 8 秒看通道状态，每 24 秒发一次轻量 keepalive（`true`），
+    /// 用来发现「通道还在、但对端已经没了」的黑洞连接。
     private func startHealthMonitor() {
         healthTask?.cancel()
         healthTask = Task { [weak self] in
+            var tick = 0
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 8_000_000_000)
                 guard !Task.isCancelled, let self else { return }
                 guard self.socksPort != nil else { continue }
                 if !self.tunnel.isAlive {
                     self.handleTunnelDrop()
+                    continue
+                }
+                tick += 1
+                if tick % 3 == 0 {
+                    let alive = await self.tunnel.probeAlive()
+                    if !alive, self.socksPort != nil {
+                        self.handleTunnelDrop()
+                    }
                 }
             }
         }
@@ -369,19 +419,21 @@ final class RouteCenter: ObservableObject {
         case .direct:
             status = "直连 · 走手机网络"
         case .ssh:
-            if let socksPort {
-                status = "已连上，本地 SOCKS \(socksPort)"
+            if socksPort != nil {
+                status = "已连上，本地 SOCKS \(frontPort ?? 0)"
             } else if isConnecting {
                 // keep connecting text
             } else if status.hasPrefix("连接失败") || status.hasPrefix("自动连接失败") || status == "已断开" {
                 // keep
+            } else if frontPort != nil {
+                status = "未连接 SSH（网页不会直连）"
             } else {
                 status = "未连接"
             }
         case .smart:
-            if let smartPort {
+            if let frontPort {
                 let ssh = socksPort != nil ? "SSH 已连接" : "SSH 未连接"
-                status = "智能分流 · 本地 SOCKS \(smartPort) · 默认\(smartDefaultAction.title) · \(ssh) · \(smartRules.count) 条规则"
+                status = "智能分流 · 本地 SOCKS \(frontPort) · 默认\(smartDefaultAction.title) · \(ssh) · \(smartRules.count) 条规则"
             } else {
                 status = "智能分流未启动"
             }
@@ -392,6 +444,15 @@ final class RouteCenter: ObservableObject {
         persist()
         refreshStatusForCurrentMode()
         apply()
+    }
+
+    /// 一键设置「当前网站走 SSH / 直连」，新的规则放到最前面。
+    func setRule(host: String, action: SmartRouteAction) {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return }
+        smartRules.removeAll { $0.pattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == trimmed }
+        smartRules.insert(SmartRouteRule(pattern: trimmed, action: action), at: 0)
+        saveSmartSettings()
     }
 
     func addSmartRule(pattern: String, action: SmartRouteAction) {
@@ -430,27 +491,36 @@ final class RouteCenter: ObservableObject {
     }
 
     private func apply() {
-        gate.update(mode: mode, port: mode == .ssh ? socksPort : nil)
-        syncSmartRouter()
+        gate.update(mode: mode, port: mode == .direct ? nil : frontPort)
+        syncFrontRouter()
         objectWillChange.send()
     }
 
-    private func syncSmartRouter() {
-        guard mode == .smart else {
+    /// 统一的前置分流器：
+    /// - 「我的 SSH」= 所有域名都走 SSH；
+    /// - 「智能分流」= 按规则；
+    /// - 直连 = 不启动。
+    ///
+    /// 对外端口在整个运行期间保持不变，SSH 连上/断开只更新 upstream。
+    private func syncFrontRouter() {
+        guard mode != .direct else {
             smartRouter.stop()
             smartPort = nil
             return
         }
-        smartRouter.update(rules: smartRules, defaultAction: smartDefaultAction, upstreamPort: socksPort)
-        if smartPort == nil {
-            do {
-                smartPort = try smartRouter.start()
-            } catch {
-                smartPort = nil
-                status = "智能分流启动失败：\(error.localizedDescription)"
-            }
+        let rules = mode == .smart ? smartRules : []
+        let defaultAction: SmartRouteAction = mode == .ssh ? .proxy : smartDefaultAction
+        smartRouter.update(rules: rules, defaultAction: defaultAction, upstreamPort: socksPort)
+        guard smartPort == nil else { return }
+        do {
+            smartPort = try smartRouter.start()
+            status = mode == .smart
+                ? "智能分流 · 本地 SOCKS \(smartPort ?? 0)"
+                : "已就绪，等待 SSH 连接"
+        } catch {
+            smartPort = nil
+            status = "\(mode.title)启动失败：\(error.localizedDescription)"
         }
-        // 端口已存在时只更新规则，不重建监听器。
     }
 }
 
@@ -547,6 +617,9 @@ final class SSHTunnel: @unchecked Sendable {
     /// 每次连接 / 断开都会 +1。旧连接的回调靠它识别并忽略。
     private var generation = 0
     private var onUnexpectedDisconnect: (@Sendable () -> Void)?
+    /// 连续打开目标通道超时的次数；多次超时通常说明 SSH 连接已经假死。
+    private var recentTimeouts = 0
+    private var lastTimeoutAt = Date.distantPast
 
     /// 注册「非用户主动断开」的回调，用于清理本地端口并触发自动重连。
     func setOnUnexpectedDisconnect(_ handler: (@Sendable () -> Void)?) {
@@ -560,6 +633,30 @@ final class SSHTunnel: @unchecked Sendable {
         let ssh = client
         lock.unlock()
         return ssh?.isConnected ?? false
+    }
+
+    /// 轻量存活探测：在 SSH 上执行 `true`。
+    /// - 返回 false：通道创建超时，说明连接已经假死；
+    /// - 返回 true：命令成功，或服务器不允许 exec 但连接本身还在。
+    func probeAlive() async -> Bool {
+        lock.lock()
+        let ssh = client
+        lock.unlock()
+        guard let ssh, ssh.isConnected else { return false }
+        do {
+            _ = try await TunnelRace.timeout(seconds: 12) {
+                try await ssh.executeCommand("true", maxResponseSize: 512, mergeStreams: true)
+            }
+            return true
+        } catch is TunnelTimeout {
+            return false
+        } catch SSHClientError.channelCreationFailed {
+            // 通道都创建不出来，说明连接已经假死。
+            return false
+        } catch {
+            // 服务器禁用了 exec / shell 也会报错，但连接本身还在，不算掉线。
+            return ssh.isConnected
+        }
     }
 
     // MARK: - 主机指纹（首次连接即信任）
@@ -578,14 +675,25 @@ final class SSHTunnel: @unchecked Sendable {
             throw SSHTunnelError.message("填写服务器地址和用户名。")
         }
         let auth = try SSHCredentials.method(username: username, password: password, privateKey: privateKey)
-        let settings = SSHClientSettings(
+        var settings = SSHClientSettings(
             host: host,
             port: port,
             authenticationMethod: { auth },
             // 不再无条件信任：首次记录指纹，之后必须一致，避免中间人冒充。
             hostKeyValidator: .custom(TOFUHostKeyValidator(host: host))
         )
-        let ssh = try await SSHClient.connect(to: settings)
+        // 默认 30 秒会让「正在连接」卡很久；15 秒足够完成正常的 TCP + SSH 握手。
+        settings.connectTimeout = .seconds(15)
+        // connectTimeout 只覆盖 TCP 建连。服务器接受 TCP 但 SSH 握手卡住时，
+        // Citadel 会一直等下去，界面就会永远停在「正在连接代理…」。这里再加一道硬上限。
+        let ssh: SSHClient
+        do {
+            ssh = try await TunnelRace.timeout(seconds: 25) {
+                try await SSHClient.connect(to: settings)
+            }
+        } catch is TunnelTimeout {
+            throw SSHTunnelError.message("连接超时。检查服务器地址、端口和当前网络，然后再试一次。")
+        }
 
         lock.lock()
         generation += 1
@@ -667,7 +775,7 @@ final class SSHTunnel: @unchecked Sendable {
             }
         }
         listener.start(queue: .global(qos: .userInitiated))
-        if ready.wait(timeout: .now() + 5) == .timedOut {
+        if ready.wait(timeout: .now() + 3) == .timedOut {
             listener.cancel()
             throw SSHTunnelError.message("本地转发启动超时，请重试。")
         }
@@ -700,14 +808,82 @@ final class SSHTunnel: @unchecked Sendable {
     private func openTunnel(target: (String, Int), connection: NWConnection, ssh: SSHClient) async throws {
         let pipe = TunnelBridge(connection: connection)
         let origin = try SocketAddress(ipAddress: "127.0.0.1", port: 0)
-        let channel = try await ssh.createDirectTCPIPChannel(
-            using: .init(targetHost: target.0, targetPort: target.1, originatorAddress: origin)
-        ) { channel in
-            channel.pipeline.addHandler(pipe)
+        do {
+            // Citadel 打开通道时自身没有超时。连接假死时这个 await 会一直挂着，
+            // WebView 就会卡在「正在连接代理」。这里自己加 20 秒上限。
+            let channel = try await TunnelRace.timeout(seconds: 20) {
+                let channel = try await ssh.createDirectTCPIPChannel(
+                    using: .init(targetHost: target.0, targetPort: target.1, originatorAddress: origin)
+                ) { channel in
+                    channel.pipeline.addHandler(pipe)
+                }
+                // 超时后这条通道已经没人用了，直接关掉，避免泄漏。
+                if Task.isCancelled {
+                    channel.close(promise: nil)
+                    throw CancellationError()
+                }
+                return channel
+            }
+            resetTimeoutCount()
+            pipe.startReading(channel: channel)
+        } catch is TunnelTimeout {
+            reportTunnelTimeout()
+            throw TunnelTimeout()
         }
-        pipe.startReading(channel: channel)
+    }
+
+    private func reportTunnelTimeout() {
+        lock.lock()
+        let now = Date()
+        if now.timeIntervalSince(lastTimeoutAt) < 120 {
+            recentTimeouts += 1
+        } else {
+            recentTimeouts = 1
+        }
+        lastTimeoutAt = now
+        let shouldDrop = recentTimeouts >= 3
+        if shouldDrop { recentTimeouts = 0 }
+        let handler = shouldDrop ? onUnexpectedDisconnect : nil
+        lock.unlock()
+        handler?()
+    }
+
+    private func resetTimeoutCount() {
+        lock.lock()
+        recentTimeouts = 0
+        lock.unlock()
     }
 }
+
+/// 给不支持取消的 `await` 加一个硬超时。
+///
+/// 不能用 `withThrowingTaskGroup`：结构化并发离开作用域时会等所有子任务结束，
+/// 而假死的 SSH 通道不会响应取消，等于没超时。这里用「谁先完成谁续期一次」的方式。
+private enum TunnelRace {
+    static func timeout<T>(
+        seconds: TimeInterval,
+        _ operation: @escaping () async throws -> T
+    ) async throws -> T {
+        let once = TunnelOnce()
+        return try await withCheckedThrowingContinuation { continuation in
+            let task = Task {
+                do {
+                    let value = try await operation()
+                    if once.claim() { continuation.resume(returning: value) }
+                } catch {
+                    if once.claim() { continuation.resume(throwing: error) }
+                }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) {
+                guard once.claim() else { return }
+                task.cancel()
+                continuation.resume(throwing: TunnelTimeout())
+            }
+        }
+    }
+}
+
+private struct TunnelTimeout: Error {}
 
 private final class TunnelBridge: ChannelInboundHandler {
     typealias InboundIn = ByteBuffer
@@ -906,4 +1082,19 @@ struct SSHTunnelError: LocalizedError {
     var message: String
     var errorDescription: String? { message }
     static func message(_ text: String) -> SSHTunnelError { SSHTunnelError(message: text) }
+}
+
+
+/// 「只放行一次」的锁：超时和正常完成谁先到谁生效。
+private final class TunnelOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if done { return false }
+        done = true
+        return true
+    }
 }

@@ -69,7 +69,7 @@ final class SmartProxyRouter: @unchecked Sendable {
             }
         }
         listener.start(queue: .global(qos: .userInitiated))
-        if ready.wait(timeout: .now() + 5) == .timedOut {
+        if ready.wait(timeout: .now() + 2.5) == .timedOut {
             listener.cancel()
             throw SSHTunnelError.message("智能分流本地端口启动超时。")
         }
@@ -113,7 +113,11 @@ final class SmartProxyRouter: @unchecked Sendable {
                 lock.unlock()
             }
             do {
-                let target = try await SOCKS5Server.handshake(connection)
+                // WebKit 会预先建立一些只连 TCP、不说话的空闲连接。
+                // 没有超时的话它们会一直占着 Task 和连接表。
+                let target = try await IOTimeout.seconds(10) {
+                    try await SOCKS5Server.handshake(connection)
+                }
                 let (rules, defaultAction, upstreamPort) = snapshot()
                 let action = Self.resolve(host: target.host, rules: rules, defaultAction: defaultAction)
                 switch action {
@@ -122,7 +126,8 @@ final class SmartProxyRouter: @unchecked Sendable {
                 case .proxy:
                     guard let upstreamPort else {
                         // Fail closed: never silently direct when a proxy rule matched.
-                        connection.cancel()
+                        // 回一个 SOCKS 失败码，浏览器会立即失败而不是等到超时。
+                        await SOCKS5Server.reject(connection)
                         return
                     }
                     try await Relay.pipeViaSSH(
@@ -197,6 +202,36 @@ private enum SOCKS5Server {
         let port = Int(portBytes[0]) << 8 | Int(portBytes[1])
         try await NWIO.send(connection, Data([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]))
         return (host, port)
+    }
+
+    /// 回「general failure」，让浏览器立刻知道这条连接不可用。
+    static func reject(_ connection: NWConnection) async {
+        try? await NWIO.send(connection, Data([5, 1, 0, 1, 0, 0, 0, 0, 0, 0]))
+        connection.cancel()
+    }
+}
+
+/// 和 TunnelRace 同样的思路：给不支持取消的 `await` 加硬超时。
+private enum IOTimeout {
+    struct TimedOut: Error {}
+
+    static func seconds<T>(_ seconds: TimeInterval, _ operation: @escaping () async throws -> T) async throws -> T {
+        let once = IOOnce()
+        return try await withCheckedThrowingContinuation { continuation in
+            let task = Task {
+                do {
+                    let value = try await operation()
+                    if once.claim() { continuation.resume(returning: value) }
+                } catch {
+                    if once.claim() { continuation.resume(throwing: error) }
+                }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) {
+                guard once.claim() else { return }
+                task.cancel()
+                continuation.resume(throwing: TimedOut())
+            }
+        }
     }
 }
 
@@ -370,5 +405,20 @@ private enum NWIO {
                 }
             }
         }
+    }
+}
+
+
+/// 「只放行一次」的锁：超时和正常完成谁先到谁生效。
+private final class IOOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if done { return false }
+        done = true
+        return true
     }
 }

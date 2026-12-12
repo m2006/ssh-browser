@@ -113,7 +113,11 @@ struct BrowserWebView: UIViewRepresentable {
             Self.applyProxy(to: webView.configuration.websiteDataStore, spec: proxySpec)
             if proxyExpected && proxySpec == nil {
                 webView.stopLoading()
-                context.coordinator.emit(.phase(.failed("代理还没有就绪。")))
+                // 页面已经显示出来时保留内容和 .ready 状态：
+                // 顶栏只加一条「重连中」提示，不要在用户眼前把整页替换成错误页。
+                if context.coordinator.lastPhase != .ready {
+                    context.coordinator.emit(.phase(.failed("代理还没有就绪。")))
+                }
                 context.coordinator.emit(.loading(false, 0))
             } else if context.coordinator.appliedNonce == commandNonce, webView.url != nil {
                 // Re-open current page through the new proxy without rebuilding the view.
@@ -171,6 +175,7 @@ struct BrowserWebView: UIViewRepresentable {
         var tabID: UUID
         var onEvent: (WebViewEvent) -> Void
         var appliedSpec: BrowserProxySpec?
+        var lastPhase: WebPhase = .loading
         var appliedNonce = -1
         var appliedPluginRevision = -1
         var appliedBlockerRevision = -1
@@ -242,6 +247,9 @@ struct BrowserWebView: UIViewRepresentable {
         }
 
         func emit(_ event: WebViewEvent) {
+            if case .phase(let phase) = event {
+                lastPhase = phase
+            }
             DispatchQueue.main.async { self.onEvent(event) }
         }
 
@@ -282,8 +290,10 @@ struct BrowserWebView: UIViewRepresentable {
                 emit(.loading(false, webView.estimatedProgress))
                 emit(.phase(.ready))
             case .goBack:
+                guard !proxyExpected || appliedSpec != nil else { return }
                 if webView.canGoBack { webView.goBack() }
             case .goForward:
+                guard !proxyExpected || appliedSpec != nil else { return }
                 if webView.canGoForward { webView.goForward() }
             case .find(let text, let backwards):
                 Task { @MainActor in
@@ -677,7 +687,7 @@ struct BrowserWebView: UIViewRepresentable {
                 emit(.loading(false, webView.estimatedProgress))
                 return
             }
-            emit(.phase(.failed(webFailure(error, proxyExpected: proxyExpected))))
+            emit(.phase(.failed(webFailure(error, proxyExpected: proxyExpected, proxyApplied: appliedSpec != nil))))
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -688,7 +698,7 @@ struct BrowserWebView: UIViewRepresentable {
                 emit(.loading(false, 0))
                 return
             }
-            emit(.phase(.failed(webFailure(error, proxyExpected: proxyExpected))))
+            emit(.phase(.failed(webFailure(error, proxyExpected: proxyExpected, proxyApplied: appliedSpec != nil))))
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -873,25 +883,40 @@ enum OfflineTranslator {
     }
 }
 
-private func webFailure(_ error: Error, proxyExpected: Bool) -> String {
+private func webFailure(_ error: Error, proxyExpected: Bool, proxyApplied: Bool) -> String {
     let ns = error as NSError
     if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled {
         return "这次打开被取消了。"
     }
-    if proxyExpected {
-        return "网页没有通过当前代理打开。确认设置 → 代理里的线路已就绪，再点重新打开。"
+    // 只有「该走代理、但代理端口还没准备好」才是线路问题；
+    // 线路已经应用时，失败原因通常是目标网站、DNS 或 SSH 服务器本身。
+    if proxyExpected && !proxyApplied {
+        return "代理还没有就绪，网页没有打开。连上线路后会自动重试。"
     }
     if let url = error as? URLError {
         switch url.code {
         case .timedOut:
-            return "打开超时。可以在设置里改成「我的 SSH」，连上你自己的服务器后再打开。"
-        case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
-            return "连不上这个网站。可以在设置里改成「我的 SSH」，连上你自己的服务器后再打开。"
+            return proxyApplied
+                ? "连接超时。线路可能刚断开，或 SSH 服务器到目标网站太慢。点重新打开再试一次。"
+                : "打开超时。检查网络后重试，或在设置 → 代理里改用「我的 SSH」。"
+        case .cannotFindHost, .dnsLookupFailed:
+            return proxyApplied
+                ? "域名解析失败。可能是 SSH 服务器无法解析这个域名，或线路刚刚断开。"
+                : "找不到这个网站，检查网址是否正确。"
+        case .cannotConnectToHost:
+            return proxyApplied
+                ? "连不上目标网站。SSH 服务器到它之间的网络可能不通，或线路刚刚断开。"
+                : "连不上这个网站，检查网址或当前网络。"
+        case .networkConnectionLost:
+            return "连接中途断了。代理线路可能正在重连，稍等后点重新打开。"
+        case .secureConnectionFailed:
+            return "HTTPS 握手失败。可能是线路不稳定，或网站证书有问题。"
         case .notConnectedToInternet:
             return "手机当前没有网络。"
         default:
             break
         }
     }
-    return error.localizedDescription.isEmpty ? "网页没有打开。" : error.localizedDescription
+    let detail = error.localizedDescription
+    return detail.isEmpty ? "网页没有打开。" : detail
 }
