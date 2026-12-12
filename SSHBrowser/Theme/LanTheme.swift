@@ -65,6 +65,24 @@ struct LanBackground: View {
                 startRadius: 0,
                 endRadius: 430
             )
+            RadialGradient(
+                colors: [
+                    Color.purple.opacity(scheme == .dark ? 0.075 : 0.045),
+                    Color.clear
+                ],
+                center: .topTrailing,
+                startRadius: 0,
+                endRadius: 380
+            )
+            RadialGradient(
+                colors: [
+                    Color.teal.opacity(scheme == .dark ? 0.06 : 0.035),
+                    Color.clear
+                ],
+                center: .bottomLeading,
+                startRadius: 0,
+                endRadius: 360
+            )
         }
         .ignoresSafeArea()
     }

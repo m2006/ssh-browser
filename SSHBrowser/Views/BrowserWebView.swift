@@ -706,9 +706,6 @@ struct BrowserWebView: UIViewRepresentable {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 self?.captureSnapshot(webView)
             }
-            if let host = webView.url?.host?.lowercased(), host.contains("google.") || host.contains("youtube.") {
-                Task { await self.probeGoogleIdentity(webView) }
-            }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
