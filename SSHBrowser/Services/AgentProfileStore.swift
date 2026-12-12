@@ -95,19 +95,21 @@ final class AgentProfileStore: ObservableObject {
     }
 
     init() {
+        let loaded: [AgentProfile]
         if let data = UserDefaults.standard.data(forKey: Keys.profiles),
            let decoded = try? JSONDecoder().decode([AgentProfile].self, from: data),
            !decoded.isEmpty {
-            profiles = decoded
+            loaded = decoded
         } else {
-            profiles = AgentProfile.presets
+            loaded = AgentProfile.presets
         }
+        profiles = loaded
         if let raw = UserDefaults.standard.string(forKey: Keys.active),
            let id = UUID(uuidString: raw),
-           profiles.contains(where: { $0.id == id }) {
+           loaded.contains(where: { $0.id == id }) {
             activeProfileID = id
         } else {
-            activeProfileID = profiles[0].id
+            activeProfileID = loaded[0].id
         }
     }
 
