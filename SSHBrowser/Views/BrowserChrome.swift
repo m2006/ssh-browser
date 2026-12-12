@@ -452,7 +452,7 @@ struct BrowserChrome: View {
                         toggleSiteRoute()
                     } label: {
                         Label(
-                            action == .proxy ? "当前网站改为直连" : "当前网站改为走 SSH",
+                            action == .proxy ? "当前网站改为直连" : "当前网站改为走服务器",
                             systemImage: action == .proxy ? "arrow.triangle.branch" : "shield.lefthalf.filled"
                         )
                     }
@@ -511,7 +511,7 @@ struct BrowserChrome: View {
         guard let host = model.activeTab.url.host, !host.isEmpty else { return }
         let next: SmartRouteAction = model.routes.action(for: host) == .proxy ? .direct : .proxy
         model.routes.setRule(host: host, action: next)
-        model.flash(next == .proxy ? "\(host) 已改为走 SSH" : "\(host) 已改为直连", good: true)
+        model.flash(next == .proxy ? "\(host) 已改为走服务器" : "\(host) 已改为直连", good: true)
         if model.proxyReady {
             model.issue(.reload)
         }

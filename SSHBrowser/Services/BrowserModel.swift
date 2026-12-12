@@ -182,6 +182,7 @@ final class BrowserModel: ObservableObject {
     private var blockerObserver: AnyCancellable?
     /// 代理状态（连接中/已连上/断开）也要能触发主界面重算。
     private var routesObserver: AnyCancellable?
+    private var voiceObserver: AnyCancellable?
     /// 标签页会话自动保存。
     private var sessionSink: AnyCancellable?
     private var backgroundSink: AnyCancellable?
@@ -236,6 +237,9 @@ final class BrowserModel: ObservableObject {
             self?.objectWillChange.send()
         }
         routesObserver = routes.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        voiceObserver = voice.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
         // 标签页在关闭 App 后仍然保留（无痕标签页除外）。
