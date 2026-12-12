@@ -416,21 +416,20 @@ final class FastDownloadCenter: ObservableObject {
         get.httpMethod = "GET"
         headers.forEach { get.setValue($1, forHTTPHeaderField: $0) }
         get.setValue("bytes=0-0", forHTTPHeaderField: "Range")
-        let (data, response) = try await session.data(for: get)
+        // 只读到第一个字节就停，避免服务器忽略 Range 时把整个文件读进内存。
+        let (bytes, response) = try await session.bytes(for: get)
         guard let http = response as? HTTPURLResponse else {
             throw FastDownloadError.httpStatus(0)
         }
         guard (200...299).contains(http.statusCode) else {
             throw FastDownloadError.httpStatus(http.statusCode)
         }
+        for try await _ in bytes { break }
         var size = max(0, http.expectedContentLength)
         if let contentRange = http.value(forHTTPHeaderField: "Content-Range"),
            let totalPart = contentRange.split(separator: "/").last,
            let total = Int64(String(totalPart).trimmingCharacters(in: .whitespaces)) {
             size = total
-        }
-        if http.statusCode == 200 {
-            size = max(size, Int64(data.count))
         }
         let ranges = http.statusCode == 206
             || (http.value(forHTTPHeaderField: "Accept-Ranges") ?? "").lowercased().contains("bytes")
