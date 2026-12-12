@@ -104,7 +104,6 @@ struct AgentVoiceView: View {
             Image(systemName: phaseIcon)
                 .font(.system(size: 44, weight: .medium))
                 .foregroundStyle(.white)
-                .contentTransition(.symbolEffect(.replace))
         }
         .frame(height: 240)
         .onTapGesture {

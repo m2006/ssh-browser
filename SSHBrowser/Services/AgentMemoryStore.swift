@@ -137,13 +137,14 @@ final class AgentMemoryStore: ObservableObject {
             }
         }
         return relevant.prefix(limit).map { item in
+            let text = item.text.count > 500 ? String(item.text.prefix(500)) + "…" : item.text
             switch item.scope {
             case .global:
-                return "全局：\(item.text)"
+                return "全局：\(text)"
             case .site:
-                return "网站 \(item.key)：\(item.text)"
+                return "网站 \(item.key)：\(text)"
             case .server:
-                return "服务器 \(item.key)：\(item.text)"
+                return "服务器 \(item.key)：\(text)"
             }
         }
     }

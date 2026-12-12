@@ -544,6 +544,7 @@ struct SettingsSheet: View {
 
     // MARK: - 智能体
 
+    @ViewBuilder
     private var agentSection: some View {
         Section {
             NavigationLink {

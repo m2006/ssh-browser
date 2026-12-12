@@ -380,7 +380,9 @@ final class AgentStore: ObservableObject {
                         let resultText: String
                         if let action {
                             resultText = await perform(action)
-                            notes.append(resultText.isEmpty ? note : resultText)
+                            // 页面快照之类的长结果只给模型，不整段塞进聊天气泡。
+                            let visible = resultText.count <= 160 ? resultText : note
+                            notes.append(visible.isEmpty ? note : visible)
                         } else {
                             resultText = note
                             notes.append(note)
