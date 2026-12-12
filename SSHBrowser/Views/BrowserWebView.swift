@@ -19,6 +19,7 @@ struct BrowserWebView: UIViewRepresentable {
     var blocker: ContentBlocker
     var blockerRevision: Int
     var blockInsecureHTTP: Bool
+    var httpsUpgrade: Bool
     var autoTranslate: Bool
     var command: BrowserCommand?
     var commandNonce: Int
@@ -56,6 +57,7 @@ struct BrowserWebView: UIViewRepresentable {
         context.coordinator.wantsWebDark = wantsWebDark
         context.coordinator.forceWebDark = forceWebDark
         context.coordinator.blockInsecureHTTP = blockInsecureHTTP
+        context.coordinator.httpsUpgrade = httpsUpgrade
         context.coordinator.autoTranslate = autoTranslate
         Self.applyWebAppearance(to: web, wantsDark: wantsWebDark)
 
@@ -79,6 +81,7 @@ struct BrowserWebView: UIViewRepresentable {
         context.coordinator.proxyExpected = proxyExpected
         context.coordinator.plugins = plugins
         context.coordinator.blockInsecureHTTP = blockInsecureHTTP
+        context.coordinator.httpsUpgrade = httpsUpgrade
         context.coordinator.autoTranslate = autoTranslate
         let pluginChanged = context.coordinator.appliedPluginRevision != pluginRevision
         let blockerChanged = context.coordinator.appliedBlockerRevision != blockerRevision
@@ -195,7 +198,12 @@ struct BrowserWebView: UIViewRepresentable {
         weak var plugins: PluginStore?
         var proxyExpected = false
         var blockInsecureHTTP = false
+        var httpsUpgrade = false
         var autoTranslate = false
+        /// 同一标签页里每个主机只自动升级一次 http→https，避免重定向循环。
+        var upgradedHosts: Set<String> = []
+        var redirectCount = 0
+
         var suppressAutoTranslateOnce = false
         var desktopMode = false
         var wantsWebDark = false
@@ -671,12 +679,23 @@ struct BrowserWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             stopTranslationWatcher()
+            redirectCount = 0
             emit(.phase(.loading))
             emit(.translated(false))
         }
 
+        func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+            redirectCount += 1
+            if redirectCount > 12 {
+                webView.stopLoading()
+                emit(.loading(false, 0))
+                emit(.phase(.failed("这个网站重定向次数太多。可能是 Cookie 被拦截，或者线路异常。点下方清除网站数据后再试。")))
+            }
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             refreshControl?.endRefreshing()
+            redirectCount = 0
             emit(.phase(.ready))
             emit(.nav(canBack: webView.canGoBack, canForward: webView.canGoForward))
             if let url = webView.url {
@@ -719,6 +738,24 @@ struct BrowserWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if httpsUpgrade,
+               !navigationAction.shouldPerformDownload,
+               navigationAction.targetFrame?.isMainFrame ?? true,
+               let url = navigationAction.request.url,
+               url.scheme?.lowercased() == "http",
+               !Self.isLocalHost(url.host),
+               let host = url.host?.lowercased(),
+               !upgradedHosts.contains(host),
+               var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                components.scheme = "https"
+                if let upgraded = components.url {
+                    upgradedHosts.insert(host)
+                    decisionHandler(.cancel)
+                    webView.load(URLRequest(url: upgraded))
+                    return
+                }
+            }
+
             if blockInsecureHTTP,
                !navigationAction.shouldPerformDownload,
                navigationAction.targetFrame?.isMainFrame ?? true,

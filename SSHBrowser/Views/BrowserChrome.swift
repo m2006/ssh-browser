@@ -349,6 +349,7 @@ struct BrowserChrome: View {
                             blocker: model.blocker,
                             blockerRevision: model.blocker.revision,
                             blockInsecureHTTP: prefs.blockInsecureHTTP,
+                            httpsUpgrade: model.blocker.httpsUpgrade,
                             autoTranslate: prefs.autoTranslate,
                             command: model.pendingCommand?.tabID == tab.id ? model.pendingCommand?.command : nil,
                             commandNonce: model.commandNonce,
@@ -662,6 +663,15 @@ struct BrowserChrome: View {
                     model.showRouteSettings = true
                 }
                 .buttonStyle(.bordered)
+                if message.contains("重定向") {
+                    Button("清除网站数据") {
+                        Task {
+                            await model.clearSiteData(host: model.activeTab.url.host)
+                            model.issue(.reload)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
