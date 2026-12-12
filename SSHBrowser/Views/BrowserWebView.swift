@@ -194,6 +194,7 @@ struct BrowserWebView: UIViewRepresentable {
         private var lastProgressSent = 0.0
         private var lastProgressAt = Date.distantPast
         private var translationTask: Task<Void, Never>?
+        private var warnedAutoTranslate = false
 
         private struct PendingDownload {
             let url: URL
@@ -496,6 +497,9 @@ struct BrowserWebView: UIViewRepresentable {
                 _ = try? await webView.evaluateJavaScript("window.__lanReset ? window.__lanReset() : false")
                 if !automatic {
                     emit(.toast("本机翻译失败：\(error.localizedDescription)。可先在系统设置里下载对应语言包。", false))
+                } else if !warnedAutoTranslate {
+                    warnedAutoTranslate = true
+                    emit(.toast("自动翻译失败：\(error.localizedDescription)。可在系统设置里下载对应语言包。", false))
                 }
             }
             #else
@@ -508,7 +512,8 @@ struct BrowserWebView: UIViewRepresentable {
         @discardableResult
         private func translateNewNodes(_ webView: WKWebView, source: String) async throws -> Int {
             var total = 0
-            for _ in 0..<30 {
+            // 先翻当前视口附近的一批，剩下交给后台补翻，避免大页面卡住。
+            for _ in 0..<8 {
                 let raw = try await webView.evaluateJavaScript("window.__lanCollect ? window.__lanCollect() : []")
                 guard let items = raw as? [[String: Any]], !items.isEmpty else { break }
                 let ids = items.compactMap { $0["id"] as? String }
