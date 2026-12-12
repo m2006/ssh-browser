@@ -17,6 +17,8 @@ struct BrowserTab: Identifiable, Equatable {
     var desktopMode: Bool
     var isIncognito: Bool
     var snapshotJPEG: Data?
+    /// 从上次会话恢复、还没真正加载过的标签页。
+    var needsLoad: Bool = false
 
     static func startPage(incognito: Bool = false) -> BrowserTab {
         BrowserTab(
@@ -160,11 +162,30 @@ final class BrowserModel: ObservableObject {
     private var bannerTask: Task<Void, Never>?
     /// 把拦截器的变化转发给界面，确保开关后网页立即重新安装规则。
     private var blockerObserver: AnyCancellable?
+    /// 标签页会话自动保存。
+    private var sessionSink: AnyCancellable?
+    private var backgroundSink: AnyCancellable?
+    /// 启动时恢复的标签页要等代理就绪后再加载。
+    private var pendingInitialLoadTabID: UUID?
+
+    private static let sessionKey = "lan.browser.session.tabs"
+
+    private struct SavedTab: Codable {
+        var url: String
+        var title: String
+        var desktopMode: Bool
+    }
+
+    private struct SavedSession: Codable {
+        var tabs: [SavedTab]
+        var activeIndex: Int
+    }
 
     init() {
         let routes = RouteCenter()
         self.routes = routes
-        self.prefs = PreferencesStore()
+        let prefs = PreferencesStore()
+        self.prefs = prefs
         self.startPage = StartPageStore()
         self.bookmarks = BookmarkStore()
         self.history = HistoryStore()
@@ -175,15 +196,105 @@ final class BrowserModel: ObservableObject {
         self.agent = AgentStore()
         self.plugins = PluginStore()
         self.blocker = ContentBlocker()
-        let first = BrowserTab.startPage(incognito: prefs.incognitoOnLaunch)
-        tabs = [first]
-        activeTabID = first.id
-        progress.setActive(first.id)
+        let restored = Self.loadSavedSession(enabled: !prefs.incognitoOnLaunch)
+        if restored.tabs.isEmpty {
+            let first = BrowserTab.startPage(incognito: prefs.incognitoOnLaunch)
+            tabs = [first]
+            activeTabID = first.id
+            progress.setActive(first.id)
+        } else {
+            tabs = restored.tabs
+            activeTabID = restored.tabs[restored.activeIndex].id
+            progress.setActive(activeTabID)
+            pendingInitialLoadTabID = activeTabID
+        }
         // 启动时预编译内置拦截规则，避免第一次导航时还没装上规则。
         Task { await blocker.ensureCompiled() }
         blockerObserver = blocker.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
+        // 标签页在关闭 App 后仍然保留（无痕标签页除外）。
+        sessionSink = Publishers.CombineLatest($tabs, $activeTabID)
+            .debounce(for: .seconds(1), scheduler: RunLoop.main)
+            .sink { [weak self] tabs, activeID in
+                Task { @MainActor in
+                    self?.saveSession(tabs: tabs, activeID: activeID)
+                }
+            }
+        backgroundSink = NotificationCenter.default
+            .publisher(for: UIApplication.didEnterBackgroundNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.saveSession(tabs: self.tabs, activeID: self.activeTabID)
+                }
+            }
+        if routes.proxyReady {
+            loadPendingRestoredTab()
+        }
+    }
+
+    // MARK: - 标签页会话
+
+    /// 只恢复普通标签页；无痕标签页从不落盘。
+    private static func loadSavedSession(enabled: Bool) -> (tabs: [BrowserTab], activeIndex: Int) {
+        guard enabled,
+              let data = UserDefaults.standard.data(forKey: sessionKey),
+              let session = try? JSONDecoder().decode(SavedSession.self, from: data),
+              !session.tabs.isEmpty else {
+            return ([], 0)
+        }
+        var tabs: [BrowserTab] = []
+        for saved in session.tabs {
+            guard let url = URL(string: saved.url),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else { continue }
+            var tab = BrowserTab.page(url: url)
+            tab.title = saved.title.isEmpty ? (url.host ?? saved.url) : saved.title
+            tab.desktopMode = saved.desktopMode
+            tab.phase = .ready
+            tab.needsLoad = true
+            tabs.append(tab)
+        }
+        guard !tabs.isEmpty else { return ([], 0) }
+        return (tabs, min(max(0, session.activeIndex), tabs.count - 1))
+    }
+
+    private func saveSession(tabs: [BrowserTab], activeID: UUID) {
+        let restorable = tabs.filter {
+            !$0.isIncognito && !$0.isStartPage && !$0.url.absoluteString.hasPrefix("about:")
+        }
+        guard !restorable.isEmpty else {
+            // 「启动时进入无痕模式」不应该把上次的普通会话清掉。
+            if !prefs.incognitoOnLaunch {
+                UserDefaults.standard.removeObject(forKey: Self.sessionKey)
+            }
+            return
+        }
+        let saved = restorable.map {
+            SavedTab(url: $0.url.absoluteString, title: $0.title, desktopMode: $0.desktopMode)
+        }
+        let activeIndex = restorable.firstIndex(where: { $0.id == activeID }) ?? 0
+        if let data = try? JSONEncoder().encode(SavedSession(tabs: saved, activeIndex: activeIndex)) {
+            UserDefaults.standard.set(data, forKey: Self.sessionKey)
+        }
+    }
+
+    /// 启动时恢复的标签页要等代理就绪后再加载，避免留下空白页。
+    func loadPendingRestoredTab() {
+        guard let id = pendingInitialLoadTabID,
+              let index = tabs.firstIndex(where: { $0.id == id }),
+              tabs[index].needsLoad else { return }
+        pendingInitialLoadTabID = nil
+        tabs[index].needsLoad = false
+        issue(.load(tabs[index].url), tabID: id)
+    }
+
+    /// SSH 刚连上时，如果当前页因为代理未就绪而失败，自动重试一次。
+    func retryFailedPageIfNeeded() {
+        guard !activeTab.isStartPage else { return }
+        guard case .failed = activeTab.phase else { return }
+        issue(.load(activeTab.url), tabID: activeTab.id)
     }
 
     var activeTab: BrowserTab {
@@ -325,6 +436,12 @@ final class BrowserModel: ObservableObject {
         progress.setActive(id)
         showTabs = false
         isEditingAddress = false
+        if let index = tabs.firstIndex(where: { $0.id == id }), tabs[index].needsLoad {
+            pendingInitialLoadTabID = id
+            if routes.proxyReady {
+                loadPendingRestoredTab()
+            }
+        }
     }
 
     func issue(_ command: BrowserCommand, tabID: UUID? = nil) {

@@ -86,9 +86,13 @@ struct BrowserChrome: View {
             model.refreshGoogleAvatarIfNeeded()
             model.ensureStartPageLogos()
         }
-        .onChange(of: model.routes.socksPort) { _, _ in
+        .onChange(of: model.routes.socksPort) { _, port in
             model.refreshGoogleAvatarIfNeeded()
             model.ensureStartPageLogos()
+            if port != nil { model.retryFailedPageIfNeeded() }
+        }
+        .onChange(of: model.routes.proxyReady) { _, ready in
+            if ready { model.loadPendingRestoredTab() }
         }
         .onChange(of: model.routes.mode) { _, _ in
             model.refreshGoogleAvatarIfNeeded()
@@ -264,6 +268,7 @@ struct BrowserChrome: View {
                             blocker: model.blocker,
                             blockerRevision: model.blocker.revision,
                             blockInsecureHTTP: prefs.blockInsecureHTTP,
+                            autoTranslate: prefs.autoTranslate,
                             command: model.pendingCommand?.tabID == tab.id ? model.pendingCommand?.command : nil,
                             commandNonce: model.commandNonce,
                             onEvent: { event in handle(event, tabID: tab.id) }
@@ -475,8 +480,7 @@ struct BrowserChrome: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             HStack(spacing: 10) {
-                if model.routes.mode == .ssh
-                    || (model.routes.mode == .smart && model.routes.smartUpstreamKind == .ssh) {
+                if model.routes.mode == .ssh || model.routes.mode == .smart {
                     Button {
                         Task { await model.routes.retryNow() }
                     } label: {

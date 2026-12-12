@@ -9,22 +9,7 @@ enum SmartRouteAction: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .direct: return "直连"
-        case .proxy: return "走代理"
-        }
-    }
-}
-
-enum SmartUpstreamKind: String, Codable, CaseIterable, Identifiable {
-    case ssh
-    case httpProxy
-    case socks5Proxy
-
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .ssh: return "我的 SSH"
-        case .httpProxy: return "HTTP 代理"
-        case .socks5Proxy: return "SOCKS5 代理"
+        case .proxy: return "走 SSH"
         }
     }
 }
@@ -41,32 +26,23 @@ struct SmartRouteRule: Identifiable, Codable, Equatable {
     }
 }
 
-struct SmartUpstreamEndpoint: Equatable {
-    var kind: SmartUpstreamKind
-    var host: String
-    var port: UInt16
-    var username: String
-    var password: String
-    /// Local SOCKS opened by SSH tunnel; used when kind == .ssh.
-    var localSocksPort: UInt16?
-}
-
-/// Local SOCKS5 that picks direct vs upstream proxy per hostname (SwitchyOmega-style).
+/// Local SOCKS5 that picks direct vs the SSH tunnel per hostname (SwitchyOmega-style).
 final class SmartProxyRouter: @unchecked Sendable {
     private let lock = NSLock()
     private var listener: NWListener?
     private var connections: [UUID: NWConnection] = [:]
     private var rules: [SmartRouteRule] = []
     private var defaultAction: SmartRouteAction = .direct
-    private var upstream: SmartUpstreamEndpoint?
+    /// Local SOCKS port opened by the SSH tunnel; nil when SSH is not connected.
+    private var upstreamPort: UInt16?
 
     private(set) var port: UInt16?
 
-    func update(rules: [SmartRouteRule], defaultAction: SmartRouteAction, upstream: SmartUpstreamEndpoint?) {
+    func update(rules: [SmartRouteRule], defaultAction: SmartRouteAction, upstreamPort: UInt16?) {
         lock.lock()
         self.rules = rules
         self.defaultAction = defaultAction
-        self.upstream = upstream
+        self.upstreamPort = upstreamPort
         lock.unlock()
     }
 
@@ -95,11 +71,11 @@ final class SmartProxyRouter: @unchecked Sendable {
         listener.start(queue: .global(qos: .userInitiated))
         if ready.wait(timeout: .now() + 5) == .timedOut {
             listener.cancel()
-            throw SSHTunnelError.message("智能切换本地端口启动超时。")
+            throw SSHTunnelError.message("智能分流本地端口启动超时。")
         }
         if let failed = failure.get() { throw failed }
         guard let raw = listener.port?.rawValue else {
-            throw SSHTunnelError.message("智能切换本地端口没有打开。")
+            throw SSHTunnelError.message("智能分流本地端口没有打开。")
         }
         lock.lock()
         self.listener = listener
@@ -119,10 +95,10 @@ final class SmartProxyRouter: @unchecked Sendable {
         open.forEach { $0.cancel() }
     }
 
-    private func snapshot() -> ([SmartRouteRule], SmartRouteAction, SmartUpstreamEndpoint?) {
+    private func snapshot() -> ([SmartRouteRule], SmartRouteAction, UInt16?) {
         lock.lock()
         defer { lock.unlock() }
-        return (rules, defaultAction, upstream)
+        return (rules, defaultAction, upstreamPort)
     }
 
     private func accept(_ connection: NWConnection) {
@@ -138,18 +114,23 @@ final class SmartProxyRouter: @unchecked Sendable {
             }
             do {
                 let target = try await SOCKS5Server.handshake(connection)
-                let (rules, defaultAction, upstream) = snapshot()
+                let (rules, defaultAction, upstreamPort) = snapshot()
                 let action = Self.resolve(host: target.host, rules: rules, defaultAction: defaultAction)
                 switch action {
                 case .direct:
                     try await Relay.pipeDirect(client: connection, host: target.host, port: target.port)
                 case .proxy:
-                    guard let upstream else {
+                    guard let upstreamPort else {
                         // Fail closed: never silently direct when a proxy rule matched.
                         connection.cancel()
                         return
                     }
-                    try await Relay.pipeViaUpstream(client: connection, host: target.host, port: target.port, upstream: upstream)
+                    try await Relay.pipeViaSSH(
+                        client: connection,
+                        host: target.host,
+                        port: target.port,
+                        localSocksPort: upstreamPort
+                    )
                 }
             } catch {
                 connection.cancel()
@@ -230,45 +211,15 @@ private enum Relay {
         await NWIO.bridge(client, remote)
     }
 
-    static func pipeViaUpstream(client: NWConnection, host: String, port: Int, upstream: SmartUpstreamEndpoint) async throws {
-        switch upstream.kind {
-        case .ssh:
-            guard let local = upstream.localSocksPort,
-                  let localPort = NWEndpoint.Port(rawValue: local) else {
-                throw SSHTunnelError.message("SSH 本地 SOCKS 还没就绪。")
-            }
-            let remote = NWConnection(host: "127.0.0.1", port: localPort, using: NetworkTuning.parameters())
-            remote.start(queue: .global(qos: .userInitiated))
-            try await NWIO.waitReady(remote)
-            try await SOCKS5Client.connect(remote, host: host, port: port, username: "", password: "")
-            await NWIO.bridge(client, remote)
-        case .socks5Proxy:
-            guard let upstreamPort = NWEndpoint.Port(rawValue: upstream.port) else {
-                throw SSHTunnelError.message("SOCKS5 端口无效。")
-            }
-            let remote = NWConnection(
-                host: NWEndpoint.Host(upstream.host),
-                port: upstreamPort,
-                using: NetworkTuning.parameters()
-            )
-            remote.start(queue: .global(qos: .userInitiated))
-            try await NWIO.waitReady(remote)
-            try await SOCKS5Client.connect(remote, host: host, port: port, username: upstream.username, password: upstream.password)
-            await NWIO.bridge(client, remote)
-        case .httpProxy:
-            guard let upstreamPort = NWEndpoint.Port(rawValue: upstream.port) else {
-                throw SSHTunnelError.message("HTTP 代理端口无效。")
-            }
-            let remote = NWConnection(
-                host: NWEndpoint.Host(upstream.host),
-                port: upstreamPort,
-                using: NetworkTuning.parameters()
-            )
-            remote.start(queue: .global(qos: .userInitiated))
-            try await NWIO.waitReady(remote)
-            try await HTTPConnectClient.connect(remote, host: host, port: port, username: upstream.username, password: upstream.password)
-            await NWIO.bridge(client, remote)
+    static func pipeViaSSH(client: NWConnection, host: String, port: Int, localSocksPort: UInt16) async throws {
+        guard let localPort = NWEndpoint.Port(rawValue: localSocksPort) else {
+            throw SSHTunnelError.message("SSH 本地 SOCKS 端口无效。")
         }
+        let remote = NWConnection(host: "127.0.0.1", port: localPort, using: NetworkTuning.parameters())
+        remote.start(queue: .global(qos: .userInitiated))
+        try await NWIO.waitReady(remote)
+        try await SOCKS5Client.connect(remote, host: host, port: port, username: "", password: "")
+        await NWIO.bridge(client, remote)
     }
 }
 
@@ -315,33 +266,6 @@ private enum SOCKS5Client {
     }
 }
 
-private enum HTTPConnectClient {
-    static func connect(_ connection: NWConnection, host: String, port: Int, username: String, password: String) async throws {
-        var request = "CONNECT \(host):\(port) HTTP/1.1\r\nHost: \(host):\(port)\r\nProxy-Connection: keep-alive\r\n"
-        if !username.isEmpty {
-            let token = Data("\(username):\(password)".utf8).base64EncodedString()
-            request += "Proxy-Authorization: Basic \(token)\r\n"
-        }
-        request += "\r\n"
-        try await NWIO.send(connection, Data(request.utf8))
-        var collected = Data()
-        while true {
-            let chunk = try await NWIO.readSome(connection, max: 1024)
-            collected.append(chunk)
-            if let range = collected.range(of: Data("\r\n\r\n".utf8)) {
-                let head = String(decoding: collected.subdata(in: collected.startIndex..<range.lowerBound), as: UTF8.self)
-                guard head.split(separator: " ").dropFirst().first?.hasPrefix("2") == true else {
-                    throw SSHTunnelError.message("HTTP CONNECT 被拒绝。")
-                }
-                return
-            }
-            if collected.count > 8192 {
-                throw SSHTunnelError.message("HTTP CONNECT 响应过长。")
-            }
-        }
-    }
-}
-
 private enum NWIO {
     static func read(_ connection: NWConnection, _ count: Int) async throws -> Data {
         var collected = Data()
@@ -363,22 +287,6 @@ private enum NWIO {
             collected.append(chunk)
         }
         return collected
-    }
-
-    static func readSome(_ connection: NWConnection, max: Int) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
-            connection.receive(minimumIncompleteLength: 1, maximumLength: max) { data, _, isComplete, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else if let data, !data.isEmpty {
-                    continuation.resume(returning: data)
-                } else if isComplete {
-                    continuation.resume(throwing: SSHTunnelError.message("连接中断。"))
-                } else {
-                    continuation.resume(throwing: SSHTunnelError.message("连接中断。"))
-                }
-            }
-        }
     }
 
     static func send(_ connection: NWConnection, _ data: Data) async throws {

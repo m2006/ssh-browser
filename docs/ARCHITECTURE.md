@@ -42,6 +42,8 @@ BrowserChrome (SwiftUI)
 
 `BrowserChrome` 为每个标签创建一个 `BrowserWebView`，通过 `.opacity` + `.allowsHitTesting` 切换显示，避免频繁销毁重建 WebView。
 
+普通标签页会写入 `lan.browser.session.tabs`：网址、标题、桌面版设置和当前标签下标。冷启动时恢复为「待加载」状态：当前标签等代理就绪后加载，其它标签在第一次选中时才加载；无痕标签页不落盘。
+
 ### 命令模型
 
 界面不直接操作 `WKWebView`，而是发命令：
@@ -103,7 +105,8 @@ enum WebViewEvent {
 | 数据 | 存储 |
 |---|---|
 | 偏好、书签、历史、下载记录、代理主机 / 端口 / 用户名 | `UserDefaults` |
-| SSH 密码、SSH 私钥、HTTP / SOCKS5 密码、智能体 API Key | 钥匙串 |
+| 标签页会话（网址 / 标题 / 桌面版，无痕除外） | `UserDefaults` |
+| SSH 密码、SSH 私钥、智能体 API Key | 钥匙串 |
 | SSH 主机指纹 | 钥匙串（按主机名） |
 | 插件文件 | `Documents/LanPlugins/<uuid>/` |
 | 下载文件 | `Documents/Downloads/` |

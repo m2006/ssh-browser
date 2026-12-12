@@ -259,22 +259,6 @@ enum ProxyURLSession {
             guard let endpointPort = NWEndpoint.Port(rawValue: port) else { return [] }
             let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: endpointPort)
             return [ProxyConfiguration(socksv5Proxy: endpoint)]
-        case .remoteSocks(let host, let port, let username, let password):
-            guard let endpointPort = NWEndpoint.Port(rawValue: port) else { return [] }
-            let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: endpointPort)
-            let config = ProxyConfiguration(socksv5Proxy: endpoint)
-            if !username.isEmpty {
-                config.applyCredential(username: username, password: password)
-            }
-            return [config]
-        case .httpConnect(let host, let port, let username, let password):
-            guard let endpointPort = NWEndpoint.Port(rawValue: port) else { return [] }
-            let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: endpointPort)
-            let config = ProxyConfiguration(httpCONNECTProxy: endpoint)
-            if !username.isEmpty {
-                config.applyCredential(username: username, password: password)
-            }
-            return [config]
         }
     }
 }

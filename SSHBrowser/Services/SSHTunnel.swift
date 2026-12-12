@@ -8,8 +8,6 @@ import NIOSSH
 enum RouteMode: String, Codable, CaseIterable, Identifiable {
     case direct
     case ssh
-    case httpProxy
-    case socks5Proxy
     case smart
 
     var id: String { rawValue }
@@ -18,9 +16,7 @@ enum RouteMode: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .direct: return "直连"
         case .ssh: return "我的 SSH"
-        case .httpProxy: return "HTTP 代理"
-        case .socks5Proxy: return "SOCKS5 代理"
-        case .smart: return "智能切换"
+        case .smart: return "智能分流"
         }
     }
 
@@ -28,9 +24,7 @@ enum RouteMode: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .direct: return "网页直接走手机网络打开。"
         case .ssh: return "网页先到你自己的 SSH 服务器，再由它去打开目标网站。这不是系统 VPN。"
-        case .httpProxy: return "网页经你自己的 HTTP CONNECT 代理服务器打开。不要填公共订阅，只填你自己的主机。"
-        case .socks5Proxy: return "网页经你自己的 SOCKS5 代理服务器打开。不要填公共订阅，只填你自己的主机。"
-        case .smart: return "按域名规则自动选直连或走你配置的代理。WKWebView 不能按请求分流，所以应用内用本地 SOCKS 转发做规则判断。按规则应走代理但代理未就绪时不会偷偷直连。"
+        case .smart: return "按域名规则分流：命中的域名走你的 SSH，其余按默认动作直连或走 SSH。规则应走 SSH 但还没连上时不会偷偷直连。"
         }
     }
 
@@ -42,8 +36,6 @@ enum RouteMode: String, Codable, CaseIterable, Identifiable {
 /// What WKWebView should use for `proxyConfigurations`.
 enum BrowserProxySpec: Equatable {
     case localSocks(UInt16)
-    case remoteSocks(host: String, port: UInt16, username: String, password: String)
-    case httpConnect(host: String, port: UInt16, username: String, password: String)
 }
 
 final class RouteGate: @unchecked Sendable {
@@ -87,21 +79,8 @@ final class RouteCenter: ObservableObject {
     @Published var password = ""
     @Published var privateKey = ""
 
-    // HTTP CONNECT proxy
-    @Published var httpHost = ""
-    @Published var httpPortText = "8080"
-    @Published var httpUsername = ""
-    @Published var httpPassword = ""
-
-    // External SOCKS5 proxy
-    @Published var socks5Host = ""
-    @Published var socks5PortText = "1080"
-    @Published var socks5Username = ""
-    @Published var socks5Password = ""
-
-    // Smart switch
+    // Smart routing (direct vs SSH only)
     @Published var smartDefaultAction: SmartRouteAction = .direct
-    @Published var smartUpstreamKind: SmartUpstreamKind = .ssh
     @Published var smartRules: [SmartRouteRule] = []
     @Published private(set) var smartPort: UInt16?
 
@@ -141,23 +120,9 @@ final class RouteCenter: ObservableObject {
         password = KeychainStore.load(account: "ssh-password") ?? ""
         privateKey = KeychainStore.load(account: "ssh-key") ?? ""
 
-        httpHost = UserDefaults.standard.string(forKey: "lan.browser.http.host") ?? ""
-        httpPortText = UserDefaults.standard.string(forKey: "lan.browser.http.port") ?? "8080"
-        httpUsername = UserDefaults.standard.string(forKey: "lan.browser.http.user") ?? ""
-        httpPassword = KeychainStore.load(account: "http-proxy-password") ?? ""
-
-        socks5Host = UserDefaults.standard.string(forKey: "lan.browser.socks5.host") ?? ""
-        socks5PortText = UserDefaults.standard.string(forKey: "lan.browser.socks5.port") ?? "1080"
-        socks5Username = UserDefaults.standard.string(forKey: "lan.browser.socks5.user") ?? ""
-        socks5Password = KeychainStore.load(account: "socks5-proxy-password") ?? ""
-
         if let raw = UserDefaults.standard.string(forKey: "lan.browser.smart.default"),
            let action = SmartRouteAction(rawValue: raw) {
             smartDefaultAction = action
-        }
-        if let raw = UserDefaults.standard.string(forKey: "lan.browser.smart.upstream"),
-           let kind = SmartUpstreamKind(rawValue: raw) {
-            smartUpstreamKind = kind
         }
         if let data = UserDefaults.standard.data(forKey: "lan.browser.smart.rules"),
            let rules = try? JSONDecoder().decode([SmartRouteRule].self, from: data) {
@@ -179,16 +144,6 @@ final class RouteCenter: ObservableObject {
 
     var modeSummary: String { mode.title }
 
-    var httpConfigured: Bool {
-        !httpHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && UInt16(httpPortText.trimmingCharacters(in: .whitespacesAndNewlines)) != nil
-    }
-
-    var socks5Configured: Bool {
-        !socks5Host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && UInt16(socks5PortText.trimmingCharacters(in: .whitespacesAndNewlines)) != nil
-    }
-
     /// Fail-closed: selected proxy must be ready before any page load.
     var proxyReady: Bool {
         switch mode {
@@ -196,28 +151,16 @@ final class RouteCenter: ObservableObject {
             return true
         case .ssh:
             return socksPort != nil
-        case .httpProxy:
-            return httpConfigured
-        case .socks5Proxy:
-            return socks5Configured
         case .smart:
-            guard smartPort != nil else { return false }
-            if smartDefaultAction == .proxy || smartRules.contains(where: { $0.action == .proxy }) {
-                return smartUpstreamReady
-            }
-            return true
+            // 本地分流器起来即可；SSH 没连上时，只有规则命中「走 SSH」的域名失败，
+            // 直连域名照常打开（按域名的 fail-closed）。
+            return smartPort != nil
         }
     }
 
-    var smartUpstreamReady: Bool {
-        switch smartUpstreamKind {
-        case .ssh:
-            return socksPort != nil
-        case .httpProxy:
-            return httpConfigured
-        case .socks5Proxy:
-            return socks5Configured
-        }
+    /// 智能分流是否至少有一条走 SSH 的流量（没有就不需要连 SSH）。
+    var smartNeedsSSH: Bool {
+        smartDefaultAction == .proxy || smartRules.contains(where: { $0.action == .proxy })
     }
 
     var proxyExpected: Bool { mode.needsProxyConfig }
@@ -229,24 +172,6 @@ final class RouteCenter: ObservableObject {
         case .ssh:
             guard let socksPort else { return nil }
             return .localSocks(socksPort)
-        case .httpProxy:
-            guard httpConfigured,
-                  let port = UInt16(httpPortText.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
-            return .httpConnect(
-                host: httpHost.trimmingCharacters(in: .whitespacesAndNewlines),
-                port: port,
-                username: httpUsername.trimmingCharacters(in: .whitespacesAndNewlines),
-                password: httpPassword
-            )
-        case .socks5Proxy:
-            guard socks5Configured,
-                  let port = UInt16(socks5PortText.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
-            return .remoteSocks(
-                host: socks5Host.trimmingCharacters(in: .whitespacesAndNewlines),
-                port: port,
-                username: socks5Username.trimmingCharacters(in: .whitespacesAndNewlines),
-                password: socks5Password
-            )
         case .smart:
             guard let smartPort else { return nil }
             return .localSocks(smartPort)
@@ -259,20 +184,16 @@ final class RouteCenter: ObservableObject {
             return ""
         case .ssh:
             return "打开设置 → 代理，填写你自己的 SSH 服务器并连接。选了「我的 SSH」时不会直连目标网站。"
-        case .httpProxy:
-            return "打开设置 → 代理，填写你自己的 HTTP 代理主机和端口。没配好时不会直连目标网站。"
-        case .socks5Proxy:
-            return "打开设置 → 代理，填写你自己的 SOCKS5 代理主机和端口。没配好时不会直连目标网站。"
         case .smart:
             if smartPort == nil {
-                return "智能切换本地转发还没启动。打开设置 → 代理检查规则，或稍后再试。"
+                return "智能分流的本地转发还没启动。打开设置 → 代理检查规则，或稍后再试。"
             }
-            return "智能切换需要代理线路，但当前线路还没就绪。按规则应走代理时不会偷偷直连。请先配好并连接「\(smartUpstreamKind.title)」。"
+            return ""
         }
     }
 
     var canAutoConnect: Bool {
-        let wantsSSH = mode == .ssh || (mode == .smart && smartUpstreamKind == .ssh)
+        let wantsSSH = mode == .ssh || (mode == .smart && smartNeedsSSH)
         guard wantsSSH else { return false }
         guard !suppressAutoConnect else { return false }
         guard socksPort == nil, !isConnecting else { return false }
@@ -367,7 +288,7 @@ final class RouteCenter: ObservableObject {
     // MARK: - 掉线与自动恢复
 
     private var modeWantsSSH: Bool {
-        mode == .ssh || (mode == .smart && smartUpstreamKind == .ssh)
+        mode == .ssh || (mode == .smart && smartNeedsSSH)
     }
 
     /// SSH 在后台被系统或网络回收时，清理死端口并进入退避重连。
@@ -443,14 +364,6 @@ final class RouteCenter: ObservableObject {
         objectWillChange.send()
     }
 
-    func saveExternalProxySecrets() {
-        try? KeychainStore.save(httpPassword, account: "http-proxy-password")
-        try? KeychainStore.save(socks5Password, account: "socks5-proxy-password")
-        persist()
-        refreshStatusForCurrentMode()
-        apply()
-    }
-
     func refreshStatusForCurrentMode() {
         switch mode {
         case .direct:
@@ -465,20 +378,12 @@ final class RouteCenter: ObservableObject {
             } else {
                 status = "未连接"
             }
-        case .httpProxy:
-            status = httpConfigured
-                ? "HTTP 代理已配置 · \(httpHost.trimmingCharacters(in: .whitespacesAndNewlines)):\(httpPortText)"
-                : "HTTP 代理未配置完整"
-        case .socks5Proxy:
-            status = socks5Configured
-                ? "SOCKS5 代理已配置 · \(socks5Host.trimmingCharacters(in: .whitespacesAndNewlines)):\(socks5PortText)"
-                : "SOCKS5 代理未配置完整"
         case .smart:
             if let smartPort {
-                let up = smartUpstreamReady ? smartUpstreamKind.title : "\(smartUpstreamKind.title)·未就绪"
-                status = "智能切换 · 本地 SOCKS \(smartPort) · 默认\(smartDefaultAction.title) · 代理线路 \(up) · \(smartRules.count) 条规则"
+                let ssh = socksPort != nil ? "SSH 已连接" : "SSH 未连接"
+                status = "智能分流 · 本地 SOCKS \(smartPort) · 默认\(smartDefaultAction.title) · \(ssh) · \(smartRules.count) 条规则"
             } else {
-                status = "智能切换未启动"
+                status = "智能分流未启动"
             }
         }
     }
@@ -493,6 +398,12 @@ final class RouteCenter: ObservableObject {
         let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         smartRules.append(SmartRouteRule(pattern: trimmed, action: action))
+        saveSmartSettings()
+    }
+
+    /// 新增一条空白规则，等待用户输入域名。
+    func newSmartRule() {
+        smartRules.append(SmartRouteRule(pattern: "", action: .proxy))
         saveSmartSettings()
     }
 
@@ -512,14 +423,7 @@ final class RouteCenter: ObservableObject {
         defaults.set(host, forKey: "lan.browser.ssh.host")
         defaults.set(portText, forKey: "lan.browser.ssh.port")
         defaults.set(username, forKey: "lan.browser.ssh.user")
-        defaults.set(httpHost, forKey: "lan.browser.http.host")
-        defaults.set(httpPortText, forKey: "lan.browser.http.port")
-        defaults.set(httpUsername, forKey: "lan.browser.http.user")
-        defaults.set(socks5Host, forKey: "lan.browser.socks5.host")
-        defaults.set(socks5PortText, forKey: "lan.browser.socks5.port")
-        defaults.set(socks5Username, forKey: "lan.browser.socks5.user")
         defaults.set(smartDefaultAction.rawValue, forKey: "lan.browser.smart.default")
-        defaults.set(smartUpstreamKind.rawValue, forKey: "lan.browser.smart.upstream")
         if let data = try? JSONEncoder().encode(smartRules) {
             defaults.set(data, forKey: "lan.browser.smart.rules")
         }
@@ -537,55 +441,16 @@ final class RouteCenter: ObservableObject {
             smartPort = nil
             return
         }
-        let upstream: SmartUpstreamEndpoint?
-        switch smartUpstreamKind {
-        case .ssh:
-            upstream = SmartUpstreamEndpoint(
-                kind: .ssh,
-                host: host,
-                port: UInt16(portText) ?? 22,
-                username: username,
-                password: password,
-                localSocksPort: socksPort
-            )
-        case .httpProxy:
-            guard httpConfigured, let port = UInt16(httpPortText.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-                upstream = nil
-                break
-            }
-            upstream = SmartUpstreamEndpoint(
-                kind: .httpProxy,
-                host: httpHost.trimmingCharacters(in: .whitespacesAndNewlines),
-                port: port,
-                username: httpUsername.trimmingCharacters(in: .whitespacesAndNewlines),
-                password: httpPassword,
-                localSocksPort: nil
-            )
-        case .socks5Proxy:
-            guard socks5Configured, let port = UInt16(socks5PortText.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-                upstream = nil
-                break
-            }
-            upstream = SmartUpstreamEndpoint(
-                kind: .socks5Proxy,
-                host: socks5Host.trimmingCharacters(in: .whitespacesAndNewlines),
-                port: port,
-                username: socks5Username.trimmingCharacters(in: .whitespacesAndNewlines),
-                password: socks5Password,
-                localSocksPort: nil
-            )
-        }
-        smartRouter.update(rules: smartRules, defaultAction: smartDefaultAction, upstream: upstream)
+        smartRouter.update(rules: smartRules, defaultAction: smartDefaultAction, upstreamPort: socksPort)
         if smartPort == nil {
             do {
                 smartPort = try smartRouter.start()
             } catch {
                 smartPort = nil
-                status = "智能切换启动失败：\(error.localizedDescription)"
+                status = "智能分流启动失败：\(error.localizedDescription)"
             }
-        } else {
-            // Keep listener; only rules/upstream were updated above.
         }
+        // 端口已存在时只更新规则，不重建监听器。
     }
 }
 
