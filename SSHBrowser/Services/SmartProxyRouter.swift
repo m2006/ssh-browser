@@ -216,19 +216,7 @@ private enum IOTimeout {
     struct TimedOut: Error {}
 
     static func seconds<T>(_ seconds: TimeInterval, _ operation: @escaping () async throws -> T) async throws -> T {
-        final class Once: @unchecked Sendable {
-            private let lock = NSLock()
-            private var done = false
-            func claim() -> Bool {
-                lock.lock()
-                defer { lock.unlock() }
-                if done { return false }
-                done = true
-                return true
-            }
-        }
-
-        let once = Once()
+        let once = IOOnce()
         return try await withCheckedThrowingContinuation { continuation in
             let task = Task {
                 do {
@@ -417,5 +405,20 @@ private enum NWIO {
                 }
             }
         }
+    }
+}
+
+
+/// 「只放行一次」的锁：超时和正常完成谁先到谁生效。
+private final class IOOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if done { return false }
+        done = true
+        return true
     }
 }
