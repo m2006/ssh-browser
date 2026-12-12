@@ -79,7 +79,6 @@ struct BrowserChrome: View {
                 .environmentObject(model.agentProfiles)
                 .environmentObject(model.agentMemory)
         }
-        .sheet(isPresented: $model.showGoogleAccount) { GoogleAccountSheet().environmentObject(model) }
         .sheet(isPresented: $model.showAgent) {
             AgentQuickPanelView()
                 .environmentObject(model)
@@ -105,15 +104,12 @@ struct BrowserChrome: View {
         }
         .task {
             syncAddressDraft()
-            await model.googleAccount.refreshFromCookies()
             if model.prefs.autoConnectSSH {
                 await model.routes.autoConnectIfNeeded()
             }
-            model.refreshGoogleAvatarIfNeeded()
             model.ensureStartPageLogos()
         }
         .onChange(of: model.routes.socksPort) { _, port in
-            model.refreshGoogleAvatarIfNeeded()
             model.ensureStartPageLogos()
             if port != nil {
                 model.loadPendingRestoredTab()
@@ -124,15 +120,9 @@ struct BrowserChrome: View {
             if ready { model.loadPendingRestoredTab() }
         }
         .onChange(of: model.routes.mode) { _, _ in
-            model.refreshGoogleAvatarIfNeeded()
             model.ensureStartPageLogos()
             if !model.activeTab.isStartPage, model.proxyReady {
                 model.issue(.reload)
-            }
-        }
-        .onChange(of: model.googleAccount.isSignedIn) { _, signed in
-            if signed {
-                model.refreshGoogleAvatarIfNeeded()
             }
         }
         .onChange(of: model.activeTabID) { _, _ in
@@ -141,7 +131,10 @@ struct BrowserChrome: View {
             addressFocused = false
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .active else { return }
+            guard phase == .active else {
+                model.agent.flushSession()
+                return
+            }
             Task {
                 await model.routes.resumeIfNeeded()
                 if model.prefs.autoConnectSSH {
@@ -183,13 +176,6 @@ struct BrowserChrome: View {
                 addressCapsule
                     .frame(maxWidth: .infinity)
                 agentChromeButton
-                Button {
-                    model.showGoogleAccount = true
-                } label: {
-                    GoogleAvatarView(account: model.googleAccount, size: 30)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(model.googleAccount.isSignedIn ? model.googleAccount.statusTitle : "谷歌账号")
             }
             .padding(.horizontal, 12)
             .padding(.top, 10)
@@ -578,7 +564,7 @@ struct BrowserChrome: View {
                 .onTapGesture { closeSidebar() }
                 .transition(.opacity)
 
-            SidebarView(googleAccount: model.googleAccount, onClose: closeSidebar)
+            SidebarView(onClose: closeSidebar)
                 .transition(.move(edge: .leading))
         }
     }
@@ -706,14 +692,11 @@ struct BrowserChrome: View {
             model.updateTab(id: tabID) { $0.snapshotJPEG = data }
         case .openURL(let url, let newTab):
             model.openURL(url, inNewTab: newTab)
-        case .googleIdentity(let email, let avatarDataURL):
-            Task {
-                await model.googleAccount.refreshFromCookies()
-                model.googleAccount.adoptIdentityHint(email)
-                model.googleAccount.adoptAvatarDataURL(avatarDataURL)
-            }
         case .pageContext(let title, let url, let text):
             model.fulfillPageContext(title: title, url: url, text: text)
+        case .googleIdentity:
+            // 账号集成已移除，网页登录仍按普通网站处理。
+            break
         }
     }
 }
@@ -796,12 +779,6 @@ struct StartPageView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("智能体")
-                        Button {
-                            model.showGoogleAccount = true
-                        } label: {
-                            GoogleAvatarView(account: model.googleAccount)
-                        }
-                        .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
@@ -1046,101 +1023,6 @@ private struct StartPageClock: View {
         return f.string(from: now)
     }
 }
-
-struct GoogleAvatarView: View {
-    @ObservedObject var account: GoogleAccountStore
-    var size: CGFloat = 34
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(account.isSignedIn ? Color.accentColor.opacity(0.9) : Color(.tertiarySystemFill))
-                .frame(width: size, height: size)
-            if account.isSignedIn, let image = account.avatarImage {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: size, height: size)
-                    .clipShape(Circle())
-            } else if account.isSignedIn {
-                Text(account.avatarText)
-                    .font(.system(size: size * 0.42, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-            } else {
-                Image(systemName: "person.fill")
-                    .font(.system(size: size * 0.42, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .overlay(Circle().stroke(Color.primary.opacity(0.08), lineWidth: 1))
-        .accessibilityLabel(account.isSignedIn ? account.statusTitle : "谷歌账号")
-    }
-}
-
-struct GoogleAccountSheet: View {
-    @EnvironmentObject private var model: BrowserModel
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    HStack(spacing: 14) {
-                        GoogleAvatarView(account: model.googleAccount, size: 48)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(model.googleAccount.statusTitle)
-                                .font(.headline)
-                            Text(model.googleAccount.isSignedIn
-                                 ? "此浏览器里的谷歌网页已登录。不是官方 Chrome 同步。"
-                                 : "登录后可在本应用内使用谷歌网页服务。")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-
-                Section {
-                    Button("登录 / 管理账号") {
-                        dismiss()
-                        model.openGoogleSignIn()
-                    }
-                    if model.googleAccount.isSignedIn {
-                        Button("打开 Gmail") {
-                            dismiss()
-                            model.openGmail()
-                        }
-                        Button("打开 Google 账号主页") {
-                            dismiss()
-                            model.openGoogleManage()
-                        }
-                        Button("退出此浏览器的谷歌登录", role: .destructive) {
-                            Task {
-                                await model.googleAccount.signOutWebSession()
-                                model.flash("已退出谷歌网页登录", good: true)
-                            }
-                        }
-                    }
-                } footer: {
-                    Text("会在应用内打开 Google 自己的网页（登录页 / Gmail），走当前线路。未签名安装没有系统推送权限，这里不会做邮件推送或后台未读轮询。澜览不会收集谷歌密码，也不会接入 Chrome 同步。")
-                }
-            }
-            .navigationTitle("谷歌账号")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("完成") { dismiss() }
-                }
-            }
-            .task {
-                await model.googleAccount.refreshFromCookies()
-                model.refreshGoogleAvatarIfNeeded()
-            }
-        }
-        .preferredColorScheme(model.preferredColorScheme)
-    }
-}
-
 
 private struct ShareBox: Identifiable {
     let url: URL

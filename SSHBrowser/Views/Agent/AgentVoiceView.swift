@@ -56,10 +56,7 @@ struct AgentVoiceView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Text(profiles.active.emoji)
-                .font(.system(size: 22))
-                .frame(width: 40, height: 40)
-                .background(.white.opacity(0.1), in: Circle())
+            AgentAvatarView(profile: profiles.active, size: 40)
             VStack(alignment: .leading, spacing: 2) {
                 Text(profiles.active.name)
                     .font(.headline)

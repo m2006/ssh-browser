@@ -4,18 +4,11 @@ import SwiftUI
 struct SidebarView: View {
     @EnvironmentObject private var model: BrowserModel
     @EnvironmentObject private var routes: RouteCenter
-    @ObservedObject private var googleAccount: GoogleAccountStore
-
     var onClose: () -> Void
-
-    init(googleAccount: GoogleAccountStore, onClose: @escaping () -> Void) {
-        self.googleAccount = googleAccount
-        self.onClose = onClose
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            accountHeader
+            brandHeader
             proxyCard
 
             ScrollView(showsIndicators: false) {
@@ -68,20 +61,22 @@ struct SidebarView: View {
         }
     }
 
-    private var accountHeader: some View {
+    private var brandHeader: some View {
         HStack(spacing: 12) {
-            Button {
-                open { model.showGoogleAccount = true }
-            } label: {
-                GoogleAvatarView(account: googleAccount, size: 44)
+            ZStack {
+                Circle()
+                    .fill(AgentPalette.gradient(0))
+                    .frame(width: 44, height: 44)
+                Image(systemName: "water.waves")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(.white)
             }
-            .buttonStyle(.plain)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(googleAccount.isSignedIn ? (googleAccount.statusTitle) : "澜览")
+                Text("澜览")
                     .font(.headline)
                     .lineLimit(1)
-                Text(googleAccount.isSignedIn ? "已登录谷歌账号" : "点这里登录谷歌账号")
+                Text("浏览器 + 服务器工作台")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

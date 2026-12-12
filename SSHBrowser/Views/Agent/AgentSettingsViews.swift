@@ -14,10 +14,7 @@ struct AgentSettingsHubView: View {
                     AgentPersonaSettingsView()
                 } label: {
                     HStack(spacing: 12) {
-                        Text(profiles.active.emoji)
-                            .font(.system(size: 22))
-                            .frame(width: 34, height: 34)
-                            .background(Color.primary.opacity(0.06), in: Circle())
+                        AgentAvatarView(profile: profiles.active, size: 34)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(profiles.active.name)
                             Text(profiles.active.role)
@@ -93,10 +90,7 @@ struct AgentPersonaSettingsView: View {
                         profiles.activeProfileID = profile.id
                     } label: {
                         HStack(spacing: 12) {
-                            Text(profile.emoji)
-                                .font(.system(size: 22))
-                                .frame(width: 36, height: 36)
-                                .background(Color.primary.opacity(0.06), in: Circle())
+                            AgentAvatarView(profile: profile, size: 36)
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
                                     Text(profile.name)
@@ -167,6 +161,11 @@ struct AgentPersonaSettingsView: View {
 }
 
 private struct AgentProfileEditorView: View {
+    private static let symbolOptions = [
+        "water.waves", "wrench.and.screwdriver", "server.rack", "ruler",
+        "sparkles", "terminal", "cpu", "globe",
+        "book.closed", "bolt.fill", "shield.lefthalf.filled", "brain"
+    ]
     @EnvironmentObject private var profiles: AgentProfileStore
     @Environment(\.dismiss) private var dismiss
     @State private var draft: AgentProfile
@@ -179,13 +178,67 @@ private struct AgentProfileEditorView: View {
         NavigationStack {
             Form {
                 Section("外观") {
-                    TextField("名字", text: $draft.name)
-                    TextField("头像 emoji", text: $draft.emoji)
-                        .onChange(of: draft.emoji) { _, value in
-                            if value.count > 2 {
-                                draft.emoji = String(value.prefix(2))
-                            }
+                    HStack(spacing: 14) {
+                        AgentAvatarView(profile: draft, size: 62)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("头像")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text("选择符号和颜色，不再使用 emoji。")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
+                    }
+                    .padding(.vertical, 4)
+
+                    TextField("名字", text: $draft.name)
+
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 6),
+                        spacing: 10
+                    ) {
+                        ForEach(Self.symbolOptions, id: \.self) { symbol in
+                            Button {
+                                draft.avatarSymbol = symbol
+                            } label: {
+                                ZStack {
+                                    if draft.symbol == symbol {
+                                        Circle().fill(AgentPalette.gradient(draft.paletteIndex))
+                                    } else {
+                                        Circle().fill(Color.primary.opacity(0.06))
+                                    }
+                                    Image(systemName: symbol)
+                                        .font(.system(size: 17, weight: .medium))
+                                        .foregroundStyle(draft.symbol == symbol ? .white : .primary)
+                                }
+                                .frame(width: 42, height: 42)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("头像符号")
+                        }
+                    }
+                    .padding(.vertical, 2)
+
+                    HStack(spacing: 10) {
+                        ForEach(0..<AgentPalette.gradients.count, id: \.self) { index in
+                            Button {
+                                draft.avatarPalette = index
+                            } label: {
+                                ZStack {
+                                    Circle().fill(AgentPalette.swatch(index))
+                                        .frame(width: 28, height: 28)
+                                    if draft.paletteIndex == index {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("头像颜色")
+                        }
+                    }
+                    .padding(.vertical, 2)
                 }
 
                 Section("定位") {

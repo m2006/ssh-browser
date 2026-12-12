@@ -12,7 +12,6 @@ struct SSHBrowserApp: App {
                 .environmentObject(model.progress)
                 .environmentObject(model.prefs)
                 .environmentObject(model.startPage)
-                .environmentObject(model.googleAccount)
                 .environmentObject(model.favicons)
         }
     }

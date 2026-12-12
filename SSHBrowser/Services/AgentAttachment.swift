@@ -13,7 +13,7 @@ struct AgentAttachmentPayload {
 }
 
 /// 会话消息里展示用的轻量附件信息（不保存图片本体）。
-struct AgentAttachmentSummary: Identifiable, Equatable {
+struct AgentAttachmentSummary: Identifiable, Equatable, Codable {
     let id: UUID
     let name: String
     let icon: String

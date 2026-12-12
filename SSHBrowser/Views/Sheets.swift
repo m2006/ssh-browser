@@ -338,7 +338,6 @@ struct SettingsSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    accountGroup
                     networkGroup
                     agentGroup
                     browsingGroup
@@ -359,52 +358,6 @@ struct SettingsSheet: View {
             }
         }
         .preferredColorScheme(model.preferredColorScheme)
-    }
-
-    // MARK: - 账号
-
-    private var accountGroup: some View {
-        SettingsGroup("账号") {
-            HStack(spacing: 12) {
-                GoogleAvatarView(account: model.googleAccount, size: 38)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(model.googleAccount.statusTitle)
-                        .font(.body)
-                    Text("网页登录 · 非 Chrome 同步")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 6)
-                Button(model.googleAccount.isSignedIn ? "管理" : "登录") {
-                    dismiss()
-                    model.openGoogleSignIn()
-                }
-                .font(.subheadline.weight(.medium))
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-
-            if model.googleAccount.isSignedIn {
-                SettingsRowDivider()
-                Button {
-                    Task {
-                        await model.googleAccount.signOutWebSession()
-                        model.flash("已退出谷歌网页登录", good: true)
-                    }
-                } label: {
-                    HStack {
-                        SettingsIcon(systemName: "rectangle.portrait.and.arrow.right")
-                        Text("退出谷歌网页登录")
-                            .foregroundStyle(.red)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
     }
 
     // MARK: - 网络

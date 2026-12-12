@@ -57,6 +57,7 @@ struct AgentChatContentView: View {
         }
         .onDisappear {
             sendTask?.cancel()
+            agent.flushSession()
         }
         .photosPicker(
             isPresented: $showPhotos,
@@ -137,10 +138,7 @@ struct AgentChatContentView: View {
             Spacer(minLength: 28)
 
             VStack(spacing: 10) {
-                Text(profiles.active.emoji)
-                    .font(.system(size: 40))
-                    .frame(width: 76, height: 76)
-                    .background(Color.primary.opacity(0.05), in: Circle())
+                AgentAvatarView(profile: profiles.active, size: 76)
 
                 Text("有什么可以帮你？")
                     .font(.title3.weight(.semibold))
@@ -486,7 +484,7 @@ struct AgentQuickPanelView: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             Button {
-                                agent.clearConversation()
+                                agent.startNewSession()
                             } label: {
                                 Label("新对话", systemImage: "square.and.pencil")
                             }

@@ -4,8 +4,12 @@ import Foundation
 struct AgentProfile: Identifiable, Codable, Equatable {
     var id: UUID
     var name: String
-    /// emoji 头像，避免额外维护图片资源。
+    /// 旧版 emoji，只用于迁移，不再显示。
     var emoji: String
+    /// SF Symbol 头像；为空时从旧 emoji 映射。
+    var avatarSymbol: String?
+    /// 头像渐变色序号。
+    var avatarPalette: Int?
     /// 一句话定位，会出现在提示词和聊天页顶部。
     var role: String
     /// 人格与语气要求，直接拼进 system prompt。
@@ -17,7 +21,9 @@ struct AgentProfile: Identifiable, Codable, Equatable {
     init(
         id: UUID = UUID(),
         name: String,
-        emoji: String,
+        emoji: String = "",
+        avatarSymbol: String? = nil,
+        avatarPalette: Int? = nil,
         role: String,
         persona: String,
         language: String = "auto",
@@ -26,10 +32,30 @@ struct AgentProfile: Identifiable, Codable, Equatable {
         self.id = id
         self.name = name
         self.emoji = emoji
+        self.avatarSymbol = avatarSymbol
+        self.avatarPalette = avatarPalette
         self.role = role
         self.persona = persona
         self.language = language
         self.isBuiltIn = isBuiltIn
+    }
+
+    var symbol: String {
+        avatarSymbol ?? Self.symbol(forEmoji: emoji)
+    }
+
+    var paletteIndex: Int {
+        avatarPalette ?? 0
+    }
+
+    static func symbol(forEmoji emoji: String) -> String {
+        switch emoji {
+        case "🌊": return "water.waves"
+        case "🛠️", "🛠": return "wrench.and.screwdriver"
+        case "🖥️", "🖥": return "server.rack"
+        case "📐": return "ruler"
+        default: return "sparkles"
+        }
     }
 
     var languageTitle: String {
@@ -51,28 +77,32 @@ struct AgentProfile: Identifiable, Codable, Equatable {
     static let presets: [AgentProfile] = [
         AgentProfile(
             name: "小澜",
-            emoji: "🌊",
+            avatarSymbol: "water.waves",
+            avatarPalette: 0,
             role: "浏览器助手",
             persona: "你叫小澜，是澜览浏览器里的助手。回答简洁、直接，先给结论再补充必要细节。遇到需要操作浏览器的任务时主动使用工具，不假装已经完成。",
             isBuiltIn: true
         ),
         AgentProfile(
             name: "调试员",
-            emoji: "🛠️",
+            avatarSymbol: "wrench.and.screwdriver",
+            avatarPalette: 1,
             role: "网页调试",
             persona: "你是网页调试助手。优先观察页面结构、报错和资源情况，再给出可执行的修改建议。修改页面前先说明会影响哪个元素，并提醒用户可以撤销。不要读取或修改密码、支付等敏感输入框。",
             isBuiltIn: true
         ),
         AgentProfile(
             name: "运维",
-            emoji: "🖥️",
+            avatarSymbol: "server.rack",
+            avatarPalette: 2,
             role: "服务器运维",
             persona: "你是谨慎的 Linux 运维助手。先收集信息再下结论，命令要说明作用和风险。涉及删除、重启、改配置、写文件时必须先征得确认。优先给只读排查步骤。",
             isBuiltIn: true
         ),
         AgentProfile(
             name: "严谨模式",
-            emoji: "📐",
+            avatarSymbol: "ruler",
+            avatarPalette: 3,
             role: "只给确定答案",
             persona: "你非常严谨。不确定的内容要明确说不确定，不编造事实和链接。回答结构化，必要时分点。不要执行未经用户确认的写操作。",
             isBuiltIn: true
@@ -127,7 +157,8 @@ final class AgentProfileStore: ObservableObject {
         let base = source ?? active
         let profile = AgentProfile(
             name: base.name + " 副本",
-            emoji: base.emoji,
+            avatarSymbol: base.symbol,
+            avatarPalette: base.paletteIndex,
             role: base.role,
             persona: base.persona,
             language: base.language

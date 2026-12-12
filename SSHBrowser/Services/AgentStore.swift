@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Network
 import SwiftUI
@@ -40,8 +41,8 @@ struct AgentPageContext: Equatable {
     }
 }
 
-struct AgentChatMessage: Identifiable, Equatable {
-    enum Role: String, Equatable {
+struct AgentChatMessage: Identifiable, Equatable, Codable {
+    enum Role: String, Equatable, Codable {
         case user
         case assistant
         case systemNote
@@ -103,12 +104,17 @@ final class AgentStore: ObservableObject {
     @Published var supportsImages: Bool {
         didSet { defaults.set(supportsImages, forKey: Keys.supportsImages) }
     }
-    @Published var messages: [AgentChatMessage] = []
+    @Published var messages: [AgentChatMessage] = [] {
+        didSet { schedulePersist() }
+    }
     @Published var isBusy = false
     @Published var lastError: String?
 
+    let sessions = AgentSessionStore()
     private let defaults = UserDefaults.standard
     private let keychainAccount = "agent.openai.apiKey"
+    private var persistTask: Task<Void, Never>?
+    private var sessionObserver: AnyCancellable?
 
     private enum Keys {
         static let baseURL = "lan.browser.agent.baseURL"
@@ -143,6 +149,10 @@ final class AgentStore: ObservableObject {
             supportsImages = UserDefaults.standard.bool(forKey: Keys.supportsImages)
         }
         hasAPIKey = !(KeychainStore.load(account: keychainAccount) ?? "").isEmpty
+        messages = sessions.active.messages
+        sessionObserver = sessions.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
     }
 
     var isConfigured: Bool {
@@ -186,10 +196,71 @@ final class AgentStore: ObservableObject {
         }
     }
 
+    var sessionList: [AgentSession] {
+        sessions.visibleSessions
+    }
+
+    var activeSession: AgentSession {
+        sessions.active
+    }
+
+    /// 新对话：保留旧会话，创建一个空会话。
+    func startNewSession() {
+        persistNow()
+        _ = sessions.newSession()
+        messages = []
+        lastError = nil
+    }
+
+    func selectSession(_ id: UUID) {
+        persistNow()
+        sessions.select(id)
+        messages = sessions.active.messages
+        lastError = nil
+    }
+
+    func deleteSession(_ id: UUID) {
+        sessions.delete(id)
+        messages = sessions.active.messages
+        lastError = nil
+    }
+
+    func renameSession(_ id: UUID, title: String) {
+        sessions.rename(id: id, title: title)
+    }
+
+    /// App 进入后台 / 退出前强制落盘。
+    func flushSession() {
+        persistTask?.cancel()
+        persistTask = nil
+        persistNow()
+    }
+
     func clearConversation() {
         messages = []
         lastError = nil
         isBusy = false
+        persistNow()
+    }
+
+    private var autoTitleHint: String? {
+        guard let first = messages.first(where: { $0.role == .user }) else { return nil }
+        let text = first.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        return String(text.prefix(24))
+    }
+
+    private func schedulePersist() {
+        persistTask?.cancel()
+        persistTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.persistNow()
+        }
+    }
+
+    private func persistNow() {
+        sessions.updateActive(messages: messages, titleHint: autoTitleHint)
     }
 
     func send(
