@@ -1216,6 +1216,7 @@ struct AgentSettingsView: View {
                         .autocorrectionDisabled()
                 }
                 Toggle("显示密钥", isOn: $revealKey)
+                Toggle("模型支持图片输入", isOn: $agent.supportsImages)
                 Button("保存密钥") {
                     do {
                         try agent.setAPIKey(apiKeyDraft)
@@ -1240,7 +1241,7 @@ struct AgentSettingsView: View {
             } header: {
                 Text("OpenAI 兼容接口")
             } footer: {
-                Text("地址可填 https://api.openai.com/v1 或完整的 …/chat/completions。密钥不会写入普通设置，只进本机钥匙串。澜览不内置任何第三方密钥。")
+                Text("地址可填 https://api.openai.com/v1 或完整的 …/chat/completions。密钥不会写入普通设置，只进本机钥匙串。澜览不内置任何第三方密钥。\n\n关闭「模型支持图片输入」后，图片会先用本机 OCR 转成文字再发送；接口不接受图片时也会自动降级重试。")
             }
 
             Section("状态") {

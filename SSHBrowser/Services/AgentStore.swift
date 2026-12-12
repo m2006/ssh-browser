@@ -54,6 +54,10 @@ struct AgentChatMessage: Identifiable, Equatable {
     var reasoning: String
     var isStreaming: Bool
     var failed: Bool
+    /// 展示用的附件名称。
+    var attachments: [AgentAttachmentSummary]
+    /// 附件正文，只用于后续对话历史，不直接展示。
+    var attachmentContext: String
 
     init(
         id: UUID = UUID(),
@@ -61,7 +65,9 @@ struct AgentChatMessage: Identifiable, Equatable {
         text: String,
         reasoning: String = "",
         isStreaming: Bool = false,
-        failed: Bool = false
+        failed: Bool = false,
+        attachments: [AgentAttachmentSummary] = [],
+        attachmentContext: String = ""
     ) {
         self.id = id
         self.role = role
@@ -69,6 +75,8 @@ struct AgentChatMessage: Identifiable, Equatable {
         self.reasoning = reasoning
         self.isStreaming = isStreaming
         self.failed = failed
+        self.attachments = attachments
+        self.attachmentContext = attachmentContext
     }
 }
 
@@ -87,6 +95,10 @@ final class AgentStore: ObservableObject {
         didSet { defaults.set(modelName, forKey: Keys.modelName) }
     }
     @Published private(set) var hasAPIKey = false
+    /// 当前模型是否接受 image_url。关闭后图片只用本机 OCR 文本发送。
+    @Published var supportsImages: Bool {
+        didSet { defaults.set(supportsImages, forKey: Keys.supportsImages) }
+    }
     @Published var messages: [AgentChatMessage] = []
     @Published var isBusy = false
     @Published var lastError: String?
@@ -97,6 +109,7 @@ final class AgentStore: ObservableObject {
     private enum Keys {
         static let baseURL = "lan.browser.agent.baseURL"
         static let modelName = "lan.browser.agent.modelName"
+        static let supportsImages = "lan.browser.agent.supportsImages"
     }
 
     private struct ToolCall {
@@ -120,6 +133,11 @@ final class AgentStore: ObservableObject {
     init() {
         baseURL = defaults.string(forKey: Keys.baseURL) ?? ""
         modelName = defaults.string(forKey: Keys.modelName) ?? ""
+        if UserDefaults.standard.object(forKey: Keys.supportsImages) == nil {
+            supportsImages = true
+        } else {
+            supportsImages = UserDefaults.standard.bool(forKey: Keys.supportsImages)
+        }
         hasAPIKey = !(KeychainStore.load(account: keychainAccount) ?? "").isEmpty
     }
 
@@ -175,6 +193,7 @@ final class AgentStore: ObservableObject {
         page: AgentPageContext,
         profile: AgentProfile,
         memoryLines: [String],
+        attachments: [AgentAttachmentPayload] = [],
         proxySpec: BrowserProxySpec?,
         proxyExpected: Bool,
         proxyReady: Bool,
@@ -194,7 +213,22 @@ final class AgentStore: ObservableObject {
             return
         }
 
-        messages.append(AgentChatMessage(role: .user, text: prompt))
+        let attachmentContext = Self.attachmentContext(from: attachments)
+        let summaries = attachments.map { payload in
+            AgentAttachmentSummary(
+                name: payload.name,
+                icon: payload.imageDataURL == nil ? "doc.text" : "photo"
+            )
+        }
+        let history = messages.filter { $0.role != .systemNote }
+        messages.append(
+            AgentChatMessage(
+                role: .user,
+                text: prompt,
+                attachments: summaries,
+                attachmentContext: attachmentContext
+            )
+        )
         isBusy = true
         lastError = nil
         defer { isBusy = false }
@@ -229,19 +263,27 @@ final class AgentStore: ObservableObject {
             ["role": "system", "content": systemPrompt]
         ]
 
-        for item in messages where item.role != .systemNote {
+        for item in history {
             switch item.role {
             case .user:
-                apiMessages.append(["role": "user", "content": item.text])
+                let content = item.attachmentContext.isEmpty
+                    ? item.text
+                    : item.text + "\n\n[附件内容]\n" + item.attachmentContext
+                apiMessages.append(["role": "user", "content": content])
             case .assistant:
                 apiMessages.append(["role": "assistant", "content": item.text])
             case .systemNote:
                 break
             }
         }
+        apiMessages.append([
+            "role": "user",
+            "content": Self.userContent(prompt: prompt, attachments: attachments, dropImages: false)
+        ])
 
         let tools = Self.toolDefinitions
         var fallBackWithoutTools = false
+        var droppedImages = false
 
         for _ in 0..<4 {
             if Task.isCancelled {
@@ -267,20 +309,43 @@ final class AgentStore: ObservableObject {
                     )
                 } catch {
                     let msg = error.localizedDescription.lowercased()
-                    let maybeToolsRejected = !fallBackWithoutTools
-                        && (msg.contains("400") || msg.contains("tool") || msg.contains("function"))
-                    guard maybeToolsRejected else { throw error }
-                    // 一些兼容网关不接受 tools，去掉工具再试一次。
-                    fallBackWithoutTools = true
-                    response = try await streamRound(
-                        endpoint: endpoint,
-                        apiKey: key,
-                        model: modelID,
-                        messages: apiMessages,
-                        tools: nil,
-                        proxySpec: proxySpec,
-                        messageIndex: bubbleIndex
-                    )
+                    let hasImages = attachments.contains { $0.imageDataURL != nil }
+                    if !droppedImages, hasImages, Self.looksLikeVisionError(msg) {
+                        // 有些兼容网关不接受 image_url，退回本机 OCR 文本再试一次。
+                        droppedImages = true
+                        if let index = apiMessages.lastIndex(where: { ($0["role"] as? String) == "user" }) {
+                            apiMessages[index]["content"] = Self.userContent(
+                                prompt: prompt,
+                                attachments: attachments,
+                                dropImages: true
+                            )
+                        }
+                        appendNote("当前接口不接受图片，已改用本机 OCR 文本重试。", to: bubbleIndex)
+                        response = try await streamRound(
+                            endpoint: endpoint,
+                            apiKey: key,
+                            model: modelID,
+                            messages: apiMessages,
+                            tools: fallBackWithoutTools ? nil : tools,
+                            proxySpec: proxySpec,
+                            messageIndex: bubbleIndex
+                        )
+                    } else {
+                        let maybeToolsRejected = !fallBackWithoutTools
+                            && (msg.contains("400") || msg.contains("tool") || msg.contains("function"))
+                        guard maybeToolsRejected else { throw error }
+                        // 一些兼容网关不接受 tools，去掉工具再试一次。
+                        fallBackWithoutTools = true
+                        response = try await streamRound(
+                            endpoint: endpoint,
+                            apiKey: key,
+                            model: modelID,
+                            messages: apiMessages,
+                            tools: nil,
+                            proxySpec: proxySpec,
+                            messageIndex: bubbleIndex
+                        )
+                    }
                 }
 
                 let content = (response.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -348,6 +413,58 @@ final class AgentStore: ObservableObject {
         }
 
         messages.append(AgentChatMessage(role: .systemNote, text: "工具调用次数过多，已停止。"))
+    }
+
+    // MARK: - 附件
+
+    private static func attachmentText(_ attachments: [AgentAttachmentPayload]) -> String {
+        attachments.compactMap { payload in
+            let text = payload.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            return "--- \(payload.name) ---\n\(text)"
+        }
+        .joined(separator: "\n\n")
+    }
+
+    private static func attachmentContext(from attachments: [AgentAttachmentPayload]) -> String {
+        let text = attachmentText(attachments)
+        let limit = 30_000
+        guard text.count > limit else { return text }
+        let index = text.index(text.startIndex, offsetBy: limit)
+        return String(text[..<index]) + "\n…（附件内容较长，历史里只保留前一部分）"
+    }
+
+    private static func userContent(
+        prompt: String,
+        attachments: [AgentAttachmentPayload],
+        dropImages: Bool
+    ) -> Any {
+        var blocks = [prompt]
+        let text = attachmentText(attachments)
+        if !text.isEmpty {
+            blocks.append("[附件内容]\n" + text)
+        }
+        let combined = blocks.joined(separator: "\n\n")
+        guard !dropImages else { return combined }
+
+        let images = attachments.compactMap(\.imageDataURL)
+        guard !images.isEmpty else { return combined }
+
+        var parts: [[String: Any]] = [
+            ["type": "text", "text": combined]
+        ]
+        for url in images {
+            parts.append([
+                "type": "image_url",
+                "image_url": ["url": url]
+            ])
+        }
+        return parts
+    }
+
+    private static func looksLikeVisionError(_ message: String) -> Bool {
+        let keys = ["image", "vision", "multimodal", "media", "image_url"]
+        return keys.contains { message.contains($0) }
     }
 
     // MARK: - Bubble updates
