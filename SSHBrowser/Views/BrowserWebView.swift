@@ -187,6 +187,8 @@ struct BrowserWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
         static let desktopUA =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+        static let mobileUA =
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
         var tabID: UUID
         var onEvent: (WebViewEvent) -> Void
@@ -817,7 +819,7 @@ struct BrowserWebView: UIViewRepresentable {
             fastDownloadHandled.insert(key)
             let referer = webView.url?.absoluteString
             let host = url.host?.lowercased() ?? ""
-            let userAgent = webView.customUserAgent ?? ""
+            let userAgent = webView.customUserAgent ?? Self.mobileUA
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
                 var headers: [String: String] = [:]
                 if let referer { headers["Referer"] = referer }

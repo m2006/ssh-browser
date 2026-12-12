@@ -188,13 +188,33 @@ final class FastDownloadCenter: ObservableObject {
                 fileSink.preallocate(size: probe.size)
                 sink = fileSink
                 sinks[id] = fileSink
-                try await downloadRanged(
-                    id: id,
-                    probe: probe,
-                    sink: fileSink,
-                    headers: headers,
-                    session: session
-                )
+                do {
+                    try await downloadRanged(
+                        id: id,
+                        probe: probe,
+                        sink: fileSink,
+                        headers: headers,
+                        session: session
+                    )
+                } catch FastDownloadError.serverIgnoredRange {
+                    // 服务器声称支持 Range 但实际返回 200：清掉半成品，改单连接。
+                    fileSink.close()
+                    sinks[id] = nil
+                    sink = nil
+                    try? FileManager.default.removeItem(at: destination)
+                    update(id) { job in
+                        job.completedSegments = []
+                        job.receivedBytes = 0
+                        job.supportsRanges = false
+                    }
+                    try await downloadSingle(
+                        id: id,
+                        probe: probe,
+                        destination: destination,
+                        headers: headers,
+                        session: session
+                    )
+                }
             } else {
                 try await downloadSingle(
                     id: id,
