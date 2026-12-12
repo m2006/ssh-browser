@@ -3,6 +3,7 @@ import UIKit
 
 /// 设置页统一的分组卡片。
 struct SettingsGroup<Content: View>: View {
+    @Environment(\.colorScheme) private var scheme
     let title: String
     let content: Content
 
@@ -24,8 +25,12 @@ struct SettingsGroup<Content: View>: View {
                 content
             }
             .background(
-                Color(.secondarySystemGroupedBackground),
+                LanTheme.surface(scheme),
                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(LanTheme.border(scheme), lineWidth: 0.5)
             )
         }
     }
@@ -131,14 +136,19 @@ struct SettingsRowDivider: View {
 
 /// 设置行的小图标底座。
 struct SettingsIcon: View {
+    @Environment(\.colorScheme) private var scheme
     let systemName: String
+
+    init(systemName: String) {
+        self.systemName = systemName
+    }
 
     var body: some View {
         Image(systemName: systemName)
             .font(.system(size: 14, weight: .medium))
             .foregroundStyle(.secondary)
             .frame(width: 26, height: 26)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .background(LanTheme.chip(scheme), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }
 
@@ -170,6 +180,7 @@ struct ClearBrowsingDataSettingsView: View {
                 .disabled(!canClear || working)
             }
         }
+        .lanFormBackground()
         .navigationTitle("清除浏览数据")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("清除所选浏览数据？", isPresented: $confirm, titleVisibility: .visible) {

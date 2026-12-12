@@ -8,6 +8,7 @@ struct AgentHomeView: View {
     @EnvironmentObject private var profiles: AgentProfileStore
     @EnvironmentObject private var memory: AgentMemoryStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     @State private var goChat = false
 
     var body: some View {
@@ -30,7 +31,7 @@ struct AgentHomeView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 28)
             }
-            .background(Color(.systemBackground))
+            .background(LanBackground())
             .navigationTitle("智能体")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -84,12 +85,12 @@ struct AgentHomeView: View {
             }
             .padding(14)
             .background(
-                Color.primary.opacity(0.035),
+                LanTheme.surface(scheme),
                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
+                    .stroke(LanTheme.border(scheme), lineWidth: 0.5)
             )
         }
         .buttonStyle(.plain)
@@ -122,12 +123,12 @@ struct AgentHomeView: View {
             }
             .padding(14)
             .background(
-                Color.primary.opacity(0.035),
+                LanTheme.surface(scheme),
                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
+                    .stroke(LanTheme.border(scheme), lineWidth: 0.5)
             )
         }
         .buttonStyle(.plain)
@@ -145,7 +146,7 @@ struct AgentHomeView: View {
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(.secondary)
                             .frame(width: 34, height: 34)
-                            .background(Color.primary.opacity(0.05), in: Circle())
+                            .background(LanTheme.chip(scheme), in: Circle())
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(session.title)
@@ -181,12 +182,12 @@ struct AgentHomeView: View {
             }
         }
         .background(
-            Color.primary.opacity(0.035),
+            LanTheme.surface(scheme),
             in: RoundedRectangle(cornerRadius: 16, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
+                .stroke(LanTheme.border(scheme), lineWidth: 0.5)
         )
     }
 
@@ -257,7 +258,7 @@ struct AgentHomeView: View {
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(.secondary)
                 .frame(width: 28, height: 28)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(LanTheme.chip(scheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             Text(title)
                 .font(.body)
                 .foregroundStyle(.primary)

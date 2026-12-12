@@ -19,6 +19,7 @@ struct RouteSettingsSheet: View {
 struct ServerHomeView: View {
     @EnvironmentObject private var model: BrowserModel
     @EnvironmentObject private var routes: RouteCenter
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -33,7 +34,7 @@ struct ServerHomeView: View {
                 .padding(.top, 10)
                 .padding(.bottom, 28)
             }
-            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .background(LanBackground())
             .navigationTitle("服务器")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -111,8 +112,12 @@ struct ServerHomeView: View {
         }
         .padding(16)
         .background(
-            Color(.secondarySystemGroupedBackground),
+            LanTheme.surface(scheme),
             in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(LanTheme.border(scheme), lineWidth: 0.5)
         )
     }
 

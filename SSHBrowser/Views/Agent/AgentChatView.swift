@@ -22,6 +22,7 @@ struct AgentChatContentView: View {
     @State private var attachError: String?
     @State private var includePageContext: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
 
     init(attachPageByDefault: Bool = true) {
         self.attachPageByDefault = attachPageByDefault
@@ -33,7 +34,7 @@ struct AgentChatContentView: View {
             transcript
             composer
         }
-        .background(Color(.systemBackground))
+        .background(LanBackground())
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -167,12 +168,12 @@ struct AgentChatContentView: View {
                         .padding(12)
                         .frame(maxWidth: .infinity, minHeight: 72, alignment: .topLeading)
                         .background(
-                            Color.primary.opacity(0.035),
+                            LanTheme.surface(scheme),
                             in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
+                                .stroke(LanTheme.border(scheme), lineWidth: 0.5)
                         )
                     }
                     .buttonStyle(.plain)
@@ -242,7 +243,7 @@ struct AgentChatContentView: View {
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .frame(width: 34, height: 34)
-                        .background(Color.primary.opacity(0.06), in: Circle())
+                        .background(LanTheme.chip(scheme), in: Circle())
                 }
                 .accessibilityLabel("添加附件")
                 .disabled(agent.isBusy)
@@ -254,7 +255,7 @@ struct AgentChatContentView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
                     .background(
-                        Color(.secondarySystemBackground),
+                        LanTheme.chip(scheme),
                         in: RoundedRectangle(cornerRadius: 20, style: .continuous)
                     )
                     .disabled(agent.isBusy)
@@ -284,7 +285,7 @@ struct AgentChatContentView: View {
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 10)
-        .background(Color(.systemBackground))
+        .background(LanTheme.elevated(scheme))
         .overlay(alignment: .top) {
             Divider()
         }
@@ -311,7 +312,7 @@ struct AgentChatContentView: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(Color.primary.opacity(0.05), in: Capsule())
+                .background(LanTheme.chip(scheme), in: Capsule())
             } else {
                 Button {
                     includePageContext = true
@@ -321,7 +322,7 @@ struct AgentChatContentView: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(Color.primary.opacity(0.05), in: Capsule())
+                        .background(LanTheme.chip(scheme), in: Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -362,7 +363,7 @@ struct AgentChatContentView: View {
                     }
                     .padding(6)
                     .background(
-                        Color(.secondarySystemBackground),
+                        LanTheme.surface(scheme),
                         in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                     )
                 }
@@ -384,7 +385,7 @@ struct AgentChatContentView: View {
                 .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(.secondary)
                 .frame(width: 40, height: 40)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(LanTheme.chip(scheme), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
 
@@ -634,6 +635,6 @@ private struct AgentReasoningPanel: View {
             }
         }
         .padding(10)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(LanTheme.surface(scheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
