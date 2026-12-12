@@ -411,6 +411,17 @@ struct BrowserChrome: View {
                     Label("分享链接", systemImage: "square.and.arrow.up")
                 }
                 .disabled(model.activeTab.isStartPage)
+                if let action = siteRouteAction {
+                    Divider()
+                    Button {
+                        toggleSiteRoute()
+                    } label: {
+                        Label(
+                            action == .proxy ? "当前网站改为直连" : "当前网站改为走 SSH",
+                            systemImage: action == .proxy ? "arrow.triangle.branch" : "shield.lefthalf.filled"
+                        )
+                    }
+                }
                 Divider()
                 Button {
                     if model.activeTab.translated {
@@ -449,6 +460,25 @@ struct BrowserChrome: View {
             Rectangle()
                 .fill(.bar)
                 .ignoresSafeArea(edges: .bottom)
+        }
+    }
+
+    /// 只有智能分流 + 普通网页才显示「当前网站」快捷开关。
+    private var siteRouteAction: SmartRouteAction? {
+        guard model.routes.mode == .smart,
+              !model.activeTab.isStartPage,
+              let host = model.activeTab.url.host,
+              !host.isEmpty else { return nil }
+        return model.routes.action(for: host)
+    }
+
+    private func toggleSiteRoute() {
+        guard let host = model.activeTab.url.host, !host.isEmpty else { return }
+        let next: SmartRouteAction = model.routes.action(for: host) == .proxy ? .direct : .proxy
+        model.routes.setRule(host: host, action: next)
+        model.flash(next == .proxy ? "\(host) 已改为走 SSH" : "\(host) 已改为直连", good: true)
+        if model.proxyReady {
+            model.issue(.reload)
         }
     }
 

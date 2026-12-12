@@ -740,18 +740,41 @@ struct ProxySettingsView: View {
 
             if routes.mode == .smart {
                 Section {
-                    Picker("默认动作", selection: Binding(get: { routes.smartDefaultAction }, set: {
-                        routes.smartDefaultAction = $0
-                        routes.saveSmartSettings()
-                    })) {
-                        ForEach(SmartRouteAction.allCases) { action in
-                            Text(action.title).tag(action)
+                    Toggle(isOn: Binding(
+                        get: { routes.smartPresetEnabled },
+                        set: { routes.smartPresetEnabled = $0 }
+                    )) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("内置预设：国内直连、其余走 SSH")
+                            Text("\(BuiltinRoutes.count) 个常见国内域名")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if routes.smartPresetEnabled {
+                        LabeledContent("默认动作") {
+                            Text(routes.effectiveSmartDefault.title)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Picker("默认动作", selection: Binding(get: { routes.smartDefaultAction }, set: {
+                            routes.smartDefaultAction = $0
+                            routes.saveSmartSettings()
+                        })) {
+                            ForEach(SmartRouteAction.allCases) { action in
+                                Text(action.title).tag(action)
+                            }
                         }
                     }
                 } header: {
                     Text("智能分流")
                 } footer: {
-                    Text("没有命中下面任何规则时使用默认动作。「走 SSH」的域名在 SSH 未连接时会失败，不会偷偷直连；不需要走 SSH 的域名照常打开。")
+                    if routes.smartPresetEnabled {
+                        Text("内置列表里的国内域名直连，其余走 SSH。下面的手动规则排在预设前面，可以单独把某个域名改成直连或走 SSH。")
+                    } else {
+                        Text("没有命中下面任何规则时使用默认动作。「走 SSH」的域名在 SSH 未连接时会失败，不会偷偷直连。")
+                    }
                 }
 
                 Section {
@@ -790,9 +813,9 @@ struct ProxySettingsView: View {
                         Label("添加域名规则", systemImage: "plus")
                     }
                 } header: {
-                    Text("域名规则")
+                    Text("手动规则（优先于预设）")
                 } footer: {
-                    Text("域名按后缀匹配：google.com 会匹配 www.google.com；*.youtube.com 只匹配子域。规则从上到下，第一条命中生效。左滑可删除。")
+                    Text("域名按后缀匹配：google.com 会匹配 www.google.com；*.youtube.com 只匹配子域。手动规则在预设之前，第一条命中生效。左滑可删除。")
                 }
             }
 
