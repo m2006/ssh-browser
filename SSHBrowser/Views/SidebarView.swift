@@ -6,6 +6,10 @@ struct SidebarView: View {
     @EnvironmentObject private var routes: RouteCenter
     var onClose: () -> Void
 
+    init(onClose: @escaping () -> Void) {
+        self.onClose = onClose
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             brandHeader

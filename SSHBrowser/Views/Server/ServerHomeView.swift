@@ -99,8 +99,10 @@ struct ServerHomeView: View {
                 }
 
                 Button {
-                    model.showRouteSettings = true
                     dismiss()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        model.showRouteSettings = true
+                    }
                 } label: {
                     Label("线路设置", systemImage: "slider.horizontal.3")
                 }

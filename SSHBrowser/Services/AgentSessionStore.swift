@@ -48,7 +48,12 @@ final class AgentSessionStore: ObservableObject {
                 var session = session
                 session.messages = session.messages.map { message in
                     var message = message
-                    message.isStreaming = false
+                    if message.isStreaming {
+                        message.isStreaming = false
+                        if message.text.isEmpty {
+                            message.failed = true
+                        }
+                    }
                     return message
                 }
                 return session
