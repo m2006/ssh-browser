@@ -144,6 +144,7 @@ final class BrowserModel: ObservableObject {
     @Published var showFind = false
     @Published var showGoogleAccount = false
     @Published var showAgent = false
+    @Published var showAgentHome = false
     @Published var shareURL: URL?
     @Published var banner: String?
     @Published var bannerGood = true
@@ -161,6 +162,8 @@ final class BrowserModel: ObservableObject {
     let googleAccount: GoogleAccountStore
     let favicons: FaviconStore
     let agent: AgentStore
+    let agentProfiles: AgentProfileStore
+    let agentMemory: AgentMemoryStore
     let plugins: PluginStore
     let blocker: ContentBlocker
     private let avatarProbe = GoogleAvatarProbe()
@@ -203,6 +206,8 @@ final class BrowserModel: ObservableObject {
         self.googleAccount = GoogleAccountStore()
         self.favicons = FaviconStore()
         self.agent = AgentStore()
+        self.agentProfiles = AgentProfileStore()
+        self.agentMemory = AgentMemoryStore()
         self.plugins = PluginStore()
         self.blocker = ContentBlocker()
         let restored = Self.loadSavedSession(enabled: !prefs.incognitoOnLaunch)

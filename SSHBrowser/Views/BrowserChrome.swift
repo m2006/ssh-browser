@@ -74,12 +74,27 @@ struct BrowserChrome: View {
                 .environmentObject(model.favicons)
                 .environmentObject(model.plugins)
                 .environmentObject(model.blocker)
+                .environmentObject(model.agentProfiles)
+                .environmentObject(model.agentMemory)
         }
         .sheet(isPresented: $model.showGoogleAccount) { GoogleAccountSheet().environmentObject(model) }
         .sheet(isPresented: $model.showAgent) {
-            AgentChatSheet()
+            AgentQuickPanelView()
                 .environmentObject(model)
                 .environmentObject(model.agent)
+                .environmentObject(model.agentProfiles)
+                .environmentObject(model.agentMemory)
+                .environmentObject(model.prefs)
+                .presentationDetents([.fraction(0.86), .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(24)
+        }
+        .fullScreenCover(isPresented: $model.showAgentHome) {
+            AgentHomeView()
+                .environmentObject(model)
+                .environmentObject(model.agent)
+                .environmentObject(model.agentProfiles)
+                .environmentObject(model.agentMemory)
                 .environmentObject(model.prefs)
         }
         .sheet(item: shareItem) { item in
@@ -1116,285 +1131,6 @@ struct GoogleAccountSheet: View {
     }
 }
 
-
-struct AgentChatSheet: View {
-    @EnvironmentObject private var model: BrowserModel
-    @EnvironmentObject private var agent: AgentStore
-    @EnvironmentObject private var prefs: PreferencesStore
-    @Environment(\.dismiss) private var dismiss
-    @State private var draft = ""
-    @FocusState private var inputFocused: Bool
-    @State private var pageContext = AgentPageContext(title: "", url: nil, text: "")
-    @State private var sendTask: Task<Void, Never>?
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 12) {
-                            contextBanner
-                            if agent.messages.isEmpty {
-                                Text("可以问当前网页的内容，也可以让我搜索或打开网址。支持流式输出、思考过程和 Markdown。")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.top, 8)
-                            }
-                            ForEach(agent.messages) { message in
-                                AgentBubble(message: message)
-                                    .id(message.id)
-                            }
-                            if agent.isBusy, agent.messages.last?.isStreaming != true {
-                                HStack(spacing: 8) {
-                                    ProgressView()
-                                    Text("正在处理…")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .id("busy")
-                            }
-                        }
-                        .padding(16)
-                    }
-                    .onChange(of: agent.messages) { _, messages in
-                        guard let last = messages.last?.id else { return }
-                        // 流式输出时每个增量都会触发，这里不加动画，避免一直抖。
-                        proxy.scrollTo(last, anchor: .bottom)
-                    }
-                    .onChange(of: agent.isBusy) { _, busy in
-                        if busy {
-                            withAnimation { proxy.scrollTo("busy", anchor: .bottom) }
-                        }
-                    }
-                }
-
-                Divider()
-                inputBar
-            }
-            .navigationTitle("智能体")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("完成") { dismiss() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("清空对话", role: .destructive) {
-                            sendTask?.cancel()
-                            agent.clearConversation()
-                        }
-                        Button("打开设置") {
-                            dismiss()
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                                model.showSettings = true
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                }
-            }
-        }
-        .preferredColorScheme(model.preferredColorScheme)
-        .task {
-            pageContext = await model.requestPageContext()
-        }
-        .onDisappear {
-            sendTask?.cancel()
-        }
-    }
-
-    private var contextBanner: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("当前页面")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text(pageContext.title.isEmpty ? (model.activeTab.isStartPage ? "新标签页" : "网页") : pageContext.title)
-                .font(.subheadline.weight(.medium))
-                .lineLimit(2)
-            if let url = pageContext.url {
-                Text(url.absoluteString)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            if !agent.isConfigured {
-                Text("尚未配置接口。到设置 → 智能体填写地址、密钥和模型名。")
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
-                    .padding(.top, 4)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-
-    private var inputBar: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField("问智能体…", text: $draft, axis: .vertical)
-                .lineLimit(1...5)
-                .textInputAutocapitalization(.sentences)
-                .focused($inputFocused)
-                .padding(10)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .disabled(agent.isBusy)
-
-            if agent.isBusy {
-                Button {
-                    sendTask?.cancel()
-                } label: {
-                    Image(systemName: "stop.circle.fill")
-                        .font(.system(size: 30))
-                        .symbolRenderingMode(.hierarchical)
-                }
-                .accessibilityLabel("停止生成")
-            } else {
-                Button {
-                    send()
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 30))
-                        .symbolRenderingMode(.hierarchical)
-                }
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(.bar)
-    }
-
-    private func send() {
-        let text = draft
-        draft = ""
-        inputFocused = false
-        sendTask?.cancel()
-        sendTask = Task {
-            if pageContext.title.isEmpty && pageContext.text.isEmpty {
-                pageContext = await model.requestPageContext()
-            }
-            await agent.send(
-                userText: text,
-                page: pageContext,
-                proxySpec: model.activeProxySpec,
-                proxyExpected: model.proxyExpected,
-                proxyReady: model.proxyReady,
-                perform: { action in
-                    await model.performAgentAction(action)
-                }
-            )
-        }
-    }
-}
-
-private struct AgentBubble: View {
-    let message: AgentChatMessage
-
-    var body: some View {
-        HStack(alignment: .top) {
-            if message.role == .user { Spacer(minLength: 28) }
-
-            VStack(alignment: .leading, spacing: 8) {
-                if message.role == .assistant, !message.reasoning.isEmpty {
-                    AgentReasoningPanel(text: message.reasoning, streaming: message.isStreaming && message.text.isEmpty)
-                }
-
-                if message.role == .assistant {
-                    if message.text.isEmpty && message.isStreaming {
-                        Text("…")
-                            .font(.body)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        AgentMarkdownView(text: message.text)
-                            .foregroundStyle(.primary)
-                    }
-                    if message.isStreaming {
-                        HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.mini)
-                            Text("输出中…")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    if message.failed {
-                        Label("这次没有完整回复", systemImage: "exclamationmark.triangle")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-                } else {
-                    Text(message.text)
-                        .font(.body)
-                        .foregroundStyle(foreground)
-                        .textSelection(.enabled)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .frame(maxWidth: message.role == .user ? 300 : 520, alignment: .leading)
-
-            if message.role != .user { Spacer(minLength: 16) }
-        }
-    }
-
-    private var background: Color {
-        switch message.role {
-        case .user: return Color.accentColor
-        case .assistant: return Color(.secondarySystemBackground)
-        case .systemNote: return Color.orange.opacity(0.15)
-        }
-    }
-
-    private var foreground: Color {
-        switch message.role {
-        case .user: return .white
-        case .assistant: return .primary
-        case .systemNote: return .primary
-        }
-    }
-}
-
-private struct AgentReasoningPanel: View {
-    let text: String
-    let streaming: Bool
-    @State private var expanded = true
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "brain")
-                        .font(.caption)
-                    Text(streaming ? "正在思考…" : "思考过程")
-                        .font(.caption.weight(.medium))
-                    Spacer(minLength: 8)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.caption2.weight(.semibold))
-                }
-                .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-
-            if expanded {
-                ScrollView(showsIndicators: false) {
-                    Text(text)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 220)
-            }
-        }
-        .padding(10)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-}
 
 private struct ShareBox: Identifiable {
     let url: URL

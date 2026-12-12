@@ -545,13 +545,15 @@ struct SettingsSheet: View {
     private var agentSection: some View {
         Section {
             NavigationLink {
-                AgentSettingsView()
+                AgentSettingsHubView()
                     .environmentObject(model.agent)
+                    .environmentObject(model.agentProfiles)
+                    .environmentObject(model.agentMemory)
             } label: {
                 HStack {
                     Label("智能体", systemImage: "sparkles")
                     Spacer()
-                    Text(model.agent.statusLine)
+                    Text(model.agentProfiles.active.name)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
