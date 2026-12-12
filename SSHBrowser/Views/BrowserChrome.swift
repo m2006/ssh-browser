@@ -268,6 +268,7 @@ struct BrowserChrome: View {
                             blocker: model.blocker,
                             blockerRevision: model.blocker.revision,
                             blockInsecureHTTP: prefs.blockInsecureHTTP,
+                            autoTranslate: prefs.autoTranslate,
                             command: model.pendingCommand?.tabID == tab.id ? model.pendingCommand?.command : nil,
                             commandNonce: model.commandNonce,
                             onEvent: { event in handle(event, tabID: tab.id) }

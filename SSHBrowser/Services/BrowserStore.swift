@@ -231,6 +231,10 @@ final class PreferencesStore: ObservableObject {
     @Published var blockInsecureHTTP: Bool {
         didSet { defaults.set(blockInsecureHTTP, forKey: Keys.blockInsecureHTTP) }
     }
+    /// 打开外文页面时自动用本机翻译成中文。
+    @Published var autoTranslate: Bool {
+        didSet { defaults.set(autoTranslate, forKey: Keys.autoTranslate) }
+    }
 
     private let defaults = UserDefaults.standard
 
@@ -247,6 +251,7 @@ final class PreferencesStore: ObservableObject {
         static let incognitoOnLaunch = "lan.browser.prefs.incognitoOnLaunch"
         static let showFullAddress = "lan.browser.prefs.showFullAddress"
         static let blockInsecureHTTP = "lan.browser.prefs.blockInsecureHTTP"
+        static let autoTranslate = "lan.browser.prefs.autoTranslate"
     }
 
     var searchEngine: SearchEngineItem {
@@ -299,6 +304,7 @@ final class PreferencesStore: ObservableObject {
         incognitoOnLaunch = defaults.bool(forKey: Keys.incognitoOnLaunch)
         showFullAddress = defaults.bool(forKey: Keys.showFullAddress)
         blockInsecureHTTP = defaults.bool(forKey: Keys.blockInsecureHTTP)
+        autoTranslate = defaults.bool(forKey: Keys.autoTranslate)
     }
 
     func selectEngine(_ id: String) {

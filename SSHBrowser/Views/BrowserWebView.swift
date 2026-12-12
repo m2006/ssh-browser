@@ -19,6 +19,7 @@ struct BrowserWebView: UIViewRepresentable {
     var blocker: ContentBlocker
     var blockerRevision: Int
     var blockInsecureHTTP: Bool
+    var autoTranslate: Bool
     var command: BrowserCommand?
     var commandNonce: Int
     var onEvent: (WebViewEvent) -> Void
@@ -53,6 +54,7 @@ struct BrowserWebView: UIViewRepresentable {
         context.coordinator.wantsWebDark = wantsWebDark
         context.coordinator.forceWebDark = forceWebDark
         context.coordinator.blockInsecureHTTP = blockInsecureHTTP
+        context.coordinator.autoTranslate = autoTranslate
         Self.applyWebAppearance(to: web, wantsDark: wantsWebDark)
 
         let refresh = UIRefreshControl()
@@ -75,6 +77,7 @@ struct BrowserWebView: UIViewRepresentable {
         context.coordinator.proxyExpected = proxyExpected
         context.coordinator.plugins = plugins
         context.coordinator.blockInsecureHTTP = blockInsecureHTTP
+        context.coordinator.autoTranslate = autoTranslate
         let pluginChanged = context.coordinator.appliedPluginRevision != pluginRevision
         let blockerChanged = context.coordinator.appliedBlockerRevision != blockerRevision
         if pluginChanged || blockerChanged {
@@ -174,6 +177,8 @@ struct BrowserWebView: UIViewRepresentable {
         weak var plugins: PluginStore?
         var proxyExpected = false
         var blockInsecureHTTP = false
+        var autoTranslate = false
+        var suppressAutoTranslateOnce = false
         var desktopMode = false
         var wantsWebDark = false
         var forceWebDark = false
@@ -188,6 +193,7 @@ struct BrowserWebView: UIViewRepresentable {
         private var loadingObservation: NSKeyValueObservation?
         private var lastProgressSent = 0.0
         private var lastProgressAt = Date.distantPast
+        private var translationTask: Task<Void, Never>?
 
         private struct PendingDownload {
             let url: URL
@@ -407,96 +413,236 @@ struct BrowserWebView: UIViewRepresentable {
             }
         }
 
+        // MARK: - 整页翻译
+
+        private struct PageLanguageInfo {
+            var lang: String
+            var cjkCount: Int
+            var latinCount: Int
+            var shouldTranslate: Bool
+        }
+
         private func translatePage(_ webView: WKWebView) async {
             guard #available(iOS 26.0, *) else {
                 emit(.toast("本机整页翻译需要 iOS 26 及以上。", false))
                 return
             }
+            await runTranslation(webView, automatic: false)
+        }
+
+        /// 打开外文页面时自动翻译。翻过一次的页面由 `.translated` 状态控制，不会重复触发。
+        private func autoTranslateIfNeeded(_ webView: WKWebView) async {
+            guard autoTranslate else { return }
+            if suppressAutoTranslateOnce {
+                suppressAutoTranslateOnce = false
+                return
+            }
+            guard webView.url?.scheme?.lowercased().hasPrefix("http") == true else { return }
+            guard #available(iOS 26.0, *) else { return }
+            let info = await pageLanguageInfo(webView)
+            guard info.shouldTranslate else { return }
+            await runTranslation(webView, automatic: true)
+        }
+
+        private func pageLanguageInfo(_ webView: WKWebView) async -> PageLanguageInfo {
+            let js = #"""
+            (function(){
+              const lang = ((document.documentElement && document.documentElement.getAttribute('lang')) || navigator.language || '').toLowerCase();
+              const text = document.body ? (document.body.innerText || '') : '';
+              const sample = text.slice(0, 800);
+              const cjk = (sample.match(/[\u4e00-\u9fff]/g) || []).length;
+              const latin = (sample.match(/[A-Za-z]/g) || []).length;
+              return { lang: lang, cjk: cjk, latin: latin };
+            })();
+            """#
+            let raw = (try? await webView.evaluateJavaScript(js)) as? [String: Any]
+            let lang = raw?["lang"] as? String ?? ""
+            let cjk = raw?["cjk"] as? Int ?? 0
+            let latin = raw?["latin"] as? Int ?? 0
+            let looksChinese = lang.hasPrefix("zh") || (latin > 0 && cjk > latin)
+            let looksForeign = !lang.hasPrefix("zh") && (latin > 0 || (!lang.isEmpty && cjk > 0))
+            return PageLanguageInfo(
+                lang: lang,
+                cjkCount: cjk,
+                latinCount: latin,
+                shouldTranslate: !looksChinese && looksForeign
+            )
+        }
+
+        /// 页面 `<html lang>` 决定翻译源语言；识别不到时按英文处理。
+        static func translationSource(for lang: String) -> String {
+            let code = lang.split(separator: "-").first.map(String.init) ?? ""
+            if code.isEmpty || code == "zh" { return "en" }
+            return code
+        }
+
+        @available(iOS 26.0, *)
+        private func runTranslation(_ webView: WKWebView, automatic: Bool) async {
             #if canImport(Translation)
             do {
-                let extractJS = """
-                (function(){
-                  if (!window.__lanOriginalHTML) {
-                    window.__lanOriginalHTML = document.documentElement.outerHTML;
-                  }
-                  const nodes = [];
-                  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
-                    acceptNode: function(node) {
-                      if (!node.parentElement) return NodeFilter.FILTER_REJECT;
-                      const tag = node.parentElement.tagName;
-                      if (['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','TEXTAREA','INPUT'].includes(tag)) return NodeFilter.FILTER_REJECT;
-                      if (node.parentElement.isContentEditable) return NodeFilter.FILTER_REJECT;
-                      const t = (node.nodeValue || '').replace(/\\s+/g,' ').trim();
-                      if (!t) return NodeFilter.FILTER_REJECT;
-                      return NodeFilter.FILTER_ACCEPT;
-                    }
-                  });
-                  let n; let i = 0;
-                  while ((n = walker.nextNode()) && i < 350) {
-                    nodes.push(n.nodeValue);
-                    n.parentElement.setAttribute('data-lan-t', String(i));
-                    i++;
-                  }
-                  return nodes;
-                })();
-                """
-                let raw = try await webView.evaluateJavaScript(extractJS)
-                guard let texts = raw as? [String], !texts.isEmpty else {
-                    emit(.toast("这一页没有可翻译的文字。", false))
+                _ = try await webView.evaluateJavaScript(Self.translatorBootstrapJS)
+                let info = await pageLanguageInfo(webView)
+                let source = Self.translationSource(for: info.lang)
+                let count = try await translateNewNodes(webView, source: source)
+                guard count > 0 else {
+                    if !automatic { emit(.toast("这一页没有可翻译的文字。", false)) }
                     return
                 }
-                let translated = try await OfflineTranslator.translate(texts)
-                let payloadData = try JSONSerialization.data(withJSONObject: translated)
-                let payload = String(data: payloadData, encoding: .utf8) ?? "[]"
-                let applyJS = """
-                (function(parts){
-                  for (let i = 0; i < parts.length; i++) {
-                    const el = document.querySelector('[data-lan-t="' + i + '"]');
-                    if (!el) continue;
-                    for (const node of el.childNodes) {
-                      if (node.nodeType === Node.TEXT_NODE && node.nodeValue && node.nodeValue.replace(/\\s+/g,' ').trim()) {
-                        node.nodeValue = parts[i];
-                        break;
-                      }
-                    }
-                  }
-                  return true;
-                })(\(payload));
-                """
-                _ = try await webView.evaluateJavaScript(applyJS)
                 emit(.translated(true))
-                emit(.toast("已用本机翻译成中文", true))
+                if !automatic { emit(.toast("已用本机翻译成中文", true)) }
+                startTranslationWatcher(webView, source: source)
             } catch {
-                emit(.toast("本机翻译失败：\(error.localizedDescription)。可先在系统设置里下载中英文语言包。", false))
+                // 失败时清掉这一轮标记，下次还能重新收集这些节点。
+                _ = try? await webView.evaluateJavaScript("window.__lanReset ? window.__lanReset() : false")
+                if !automatic {
+                    emit(.toast("本机翻译失败：\(error.localizedDescription)。可先在系统设置里下载对应语言包。", false))
+                }
             }
             #else
-            emit(.toast("当前系统没有本机翻译框架。", false))
+            if !automatic { emit(.toast("当前系统没有本机翻译框架。", false)) }
             #endif
         }
 
-        private func restorePage(_ webView: WKWebView) async {
-            let js = """
-            (function(){
-              if (window.__lanOriginalHTML) {
-                document.open();
-                document.write(window.__lanOriginalHTML);
-                document.close();
-                return true;
-              }
-              return false;
-            })();
-            """
-            let ok = (try? await webView.evaluateJavaScript(js)) as? Bool ?? false
-            if ok {
-                emit(.translated(false))
-                emit(.toast("已恢复原文", true))
-            } else {
-                webView.reload()
-                emit(.translated(false))
+        /// 收集还没翻译过的文字，分批翻译并写回；返回实际写入的节点数。
+        @available(iOS 26.0, *)
+        @discardableResult
+        private func translateNewNodes(_ webView: WKWebView, source: String) async throws -> Int {
+            var total = 0
+            for _ in 0..<30 {
+                let raw = try await webView.evaluateJavaScript("window.__lanCollect ? window.__lanCollect() : []")
+                guard let items = raw as? [[String: Any]], !items.isEmpty else { break }
+                let ids = items.compactMap { $0["id"] as? String }
+                let texts = items.compactMap { $0["text"] as? String }
+                guard ids.count == texts.count, !texts.isEmpty else { break }
+                let translated = try await OfflineTranslator.translate(texts, sourceIdentifier: source)
+                guard translated.count == ids.count else { break }
+                var payload: [[String: String]] = []
+                payload.reserveCapacity(ids.count)
+                for (index, id) in ids.enumerated() {
+                    payload.append(["id": id, "text": translated[index]])
+                }
+                let data = try JSONSerialization.data(withJSONObject: payload)
+                let json = String(data: data, encoding: .utf8) ?? "[]"
+                let applied = (try? await webView.evaluateJavaScript("window.__lanApply ? window.__lanApply(\(json)) : 0")) as? Int ?? 0
+                total += applied
+            }
+            return total
+        }
+
+        /// 侧边栏、无限滚动等内容是后加载的，翻译后在短时间内持续补翻。
+        @available(iOS 26.0, *)
+        private func startTranslationWatcher(_ webView: WKWebView, source: String) {
+            translationTask?.cancel()
+            translationTask = Task { [weak self, weak webView] in
+                guard let self, let webView else { return }
+                for _ in 0..<60 {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    if Task.isCancelled { return }
+                    let more = (try? await webView.evaluateJavaScript("window.__lanHasMore ? window.__lanHasMore() : false")) as? Bool ?? false
+                    if more {
+                        _ = try? await self.translateNewNodes(webView, source: source)
+                    }
+                }
             }
         }
 
+        private func stopTranslationWatcher() {
+            translationTask?.cancel()
+            translationTask = nil
+        }
+
+        private func restorePage(_ webView: WKWebView) async {
+            suppressAutoTranslateOnce = true
+            stopTranslationWatcher()
+            emit(.translated(false))
+            emit(.toast("已恢复原文", true))
+            webView.reload()
+        }
+
+        /// 页面里安装一次翻译工具函数：按文本节点收集，逐个 id 写回，避免同一父元素下多个文本节点互相覆盖。
+        static let translatorBootstrapJS = #"""
+        (function(){
+          if (window.__lanT && window.__lanCollect && window.__lanApply) { return true; }
+          const state = window.__lanT || (window.__lanT = {
+            seen: (typeof WeakSet === 'function') ? new WeakSet() : null,
+            pending: {},
+            nextId: 0
+          });
+          const SKIP_TAGS = ['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','TEXTAREA','INPUT','SELECT','OPTION','CANVAS','SVG','IFRAME'];
+          const SKIP_SELECTOR = '[data-lan-skip],script,style,noscript,code,pre,textarea,input,select,option,canvas,svg,[contenteditable=""],[contenteditable="true"]';
+          function eligible(node) {
+            if (!node || node.nodeType !== Node.TEXT_NODE) return false;
+            const parent = node.parentElement;
+            if (!parent) return false;
+            if (SKIP_TAGS.indexOf(parent.tagName) >= 0) return false;
+            if (parent.closest && parent.closest(SKIP_SELECTOR)) return false;
+            const value = node.nodeValue;
+            if (!value) return false;
+            const text = value.replace(/\s+/g, ' ').trim();
+            if (!text) return false;
+            // 至少含一个拉丁字母才值得翻译，纯数字 / 符号 / 中文直接跳过。
+            if (!/[A-Za-z\u00C0-\u024F\u0400-\u04FF]/.test(text)) return false;
+            return true;
+          }
+          function bulkEligible(node) {
+            return eligible(node) && !(state.seen && state.seen.has(node));
+          }
+          window.__lanCollect = function(max) {
+            max = max || 200;
+            const out = [];
+            const root = document.body || document.documentElement;
+            if (!root) return out;
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+              acceptNode: function(node) {
+                return bulkEligible(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+              }
+            });
+            let node;
+            while (out.length < max && (node = walker.nextNode())) {
+              if (state.seen) state.seen.add(node);
+              const id = 'n' + (state.nextId++);
+              state.pending[id] = node;
+              out.push({ id: id, text: node.nodeValue.replace(/\s+/g, ' ').trim() });
+            }
+            return out;
+          };
+          window.__lanApply = function(items) {
+            let count = 0;
+            for (let i = 0; i < items.length; i++) {
+              const item = items[i];
+              const node = state.pending[item.id];
+              if (!node) continue;
+              delete state.pending[item.id];
+              if (!node.nodeValue) continue;
+              const before = node.nodeValue;
+              const lead = (before.match(/^\s*/) || [''])[0];
+              const trail = (before.match(/\s*$/) || [''])[0];
+              node.nodeValue = lead + item.text + trail;
+              count++;
+            }
+            return count;
+          };
+          window.__lanReset = function() {
+            state.seen = (typeof WeakSet === 'function') ? new WeakSet() : null;
+            state.pending = {};
+            return true;
+          };
+          window.__lanHasMore = function() {
+            const root = document.body || document.documentElement;
+            if (!root) return false;
+            const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+              acceptNode: function(node) {
+                return bulkEligible(node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+              }
+            });
+            return !!walker.nextNode();
+          };
+          return true;
+        })();
+        """#
+
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            stopTranslationWatcher()
             emit(.phase(.loading))
             emit(.translated(false))
         }
@@ -509,6 +655,7 @@ struct BrowserWebView: UIViewRepresentable {
                 emit(.history(title: webView.title ?? url.host ?? "", url: url.absoluteString))
             }
             Task { await self.applyForceDarkIfNeeded(webView) }
+            Task { await self.autoTranslateIfNeeded(webView) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 self?.captureSnapshot(webView)
             }
@@ -697,9 +844,9 @@ struct BrowserWebView: UIViewRepresentable {
 
 enum OfflineTranslator {
     @available(iOS 26.0, *)
-    static func translate(_ texts: [String]) async throws -> [String] {
+    static func translate(_ texts: [String], sourceIdentifier: String = "en") async throws -> [String] {
         #if canImport(Translation)
-        let source = Locale.Language(identifier: "en")
+        let source = Locale.Language(identifier: sourceIdentifier.isEmpty ? "en" : sourceIdentifier)
         let target = Locale.Language(identifier: "zh-Hans")
         let session = TranslationSession(installedSource: source, target: target)
         var output: [String] = []

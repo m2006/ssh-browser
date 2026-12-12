@@ -532,10 +532,11 @@ struct SettingsSheet: View {
                 .foregroundStyle(.secondary)
 
             Toggle("强制深色（不支持深色的网站）", isOn: Binding(get: { prefs.forceWebDark }, set: { prefs.forceWebDark = $0 }))
+            Toggle("自动翻译外文页面", isOn: Binding(get: { prefs.autoTranslate }, set: { prefs.autoTranslate = $0 }))
         } header: {
             Text("浏览与外观")
         } footer: {
-            Text("网页深色优先让站点自己的配色生效。强制深色只在本机改样式，不会把页面发给第三方。")
+            Text("网页深色优先让站点自己的配色生效。强制深色只在本机改样式，不会把页面发给第三方。自动翻译使用系统本机翻译，目前识别英文页面并翻成中文，需要 iOS 26 和对应语言包。")
         }
     }
 
