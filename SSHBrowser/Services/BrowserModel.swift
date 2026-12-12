@@ -184,7 +184,8 @@ final class BrowserModel: ObservableObject {
     init() {
         let routes = RouteCenter()
         self.routes = routes
-        self.prefs = PreferencesStore()
+        let prefs = PreferencesStore()
+        self.prefs = prefs
         self.startPage = StartPageStore()
         self.bookmarks = BookmarkStore()
         self.history = HistoryStore()
@@ -203,7 +204,7 @@ final class BrowserModel: ObservableObject {
             progress.setActive(first.id)
         } else {
             tabs = restored.tabs
-            activeTabID = tabs[restored.activeIndex].id
+            activeTabID = restored.tabs[restored.activeIndex].id
             progress.setActive(activeTabID)
             pendingInitialLoadTabID = activeTabID
         }
