@@ -433,7 +433,7 @@ private struct FastDownloadRow: View {
                 Image(systemName: "pause.fill")
             }
             .buttonStyle(.borderless)
-        case .paused, .failed:
+        case .paused, .failed(_):
             Button(action: onResume) {
                 Image(systemName: "play.fill")
             }

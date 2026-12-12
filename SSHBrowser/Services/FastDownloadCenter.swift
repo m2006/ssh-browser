@@ -238,7 +238,7 @@ final class FastDownloadCenter: ObservableObject {
 
     private func downloadRanged(
         id: UUID,
-        probe: Self.Probe,
+        probe: Probe,
         sink: FileSink,
         headers: [String: String],
         session: URLSession
@@ -292,7 +292,7 @@ final class FastDownloadCenter: ObservableObject {
 
     private func downloadSingle(
         id: UUID,
-        probe: Self.Probe,
+        probe: Probe,
         destination: URL,
         headers: [String: String],
         session: URLSession
@@ -406,7 +406,7 @@ final class FastDownloadCenter: ObservableObject {
         var size = max(0, http.expectedContentLength)
         if let contentRange = http.value(forHTTPHeaderField: "Content-Range"),
            let totalPart = contentRange.split(separator: "/").last,
-           let total = Int64(totalPart.trimmingCharacters(in: .whitespaces)) {
+           let total = Int64(String(totalPart).trimmingCharacters(in: .whitespaces)) {
             size = total
         }
         if http.statusCode == 200 {

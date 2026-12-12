@@ -600,6 +600,7 @@ private struct AgentMessageRow: View {
 }
 
 private struct AgentReasoningPanel: View {
+    @Environment(\.colorScheme) private var scheme
     let text: String
     let streaming: Bool
     @State private var expanded = false

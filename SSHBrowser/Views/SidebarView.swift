@@ -4,6 +4,7 @@ import SwiftUI
 struct SidebarView: View {
     @EnvironmentObject private var model: BrowserModel
     @EnvironmentObject private var routes: RouteCenter
+    @Environment(\.colorScheme) private var scheme
     var onClose: () -> Void
 
     init(onClose: @escaping () -> Void) {
