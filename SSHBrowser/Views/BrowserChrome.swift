@@ -10,68 +10,8 @@ struct BrowserChrome: View {
     @FocusState private var addressFocused: Bool
 
     var body: some View {
-        ZStack {
-            webStack
-            if !model.routes.isReady(for: model.activeTab.url.host)
-                && !model.activeTab.isStartPage
-                && !model.activeTab.showsContent {
-                routeWaitingView
-            } else if case .failed(let message) = model.activeTab.phase, !model.activeTab.isStartPage {
-                webErrorView(message)
-            }
-
-            if model.isEditingAddress && !addressDraft.isEmpty {
-                suggestionsOverlay
-            }
-
-            if model.voiceActive {
-                SiriEdgeGlowView(level: model.voice.level, phase: model.voice.phase)
-                    .zIndex(29)
-
-                VoiceOverlayView()
-                    .environmentObject(model)
-                    .environmentObject(model.agent)
-                    .environmentObject(model.agentProfiles)
-                    .zIndex(30)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if !model.activeTab.isStartPage {
-                topChrome
-            }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                if model.showFind {
-                    findBar
-                }
-                bottomToolbar
-            }
-        }
-        .background(LanTheme.chrome(scheme).ignoresSafeArea())
-        .overlay(alignment: .leading) {
-            if model.showSidebar {
-                sidebarOverlay
-            }
-        }
-        .overlay(alignment: .top) {
-            if let banner = model.banner {
-                Text(banner)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(model.bannerGood ? .primary : .white)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(model.bannerGood ? Color(.secondarySystemBackground) : Color.red, in: Capsule())
-                    .padding(.top, 56)
-                    .padding(.horizontal, 24)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
-        }
-        .animation(.easeOut(duration: 0.2), value: model.banner)
-        .preferredColorScheme(model.preferredColorScheme)
-        .tint(LanTheme.accent)
+        coreContent
+            .tint(LanTheme.accent)
         .sheet(isPresented: $model.showTabs) { TabsSheet().environmentObject(model) }
         .sheet(isPresented: $model.showBookmarks) { BookmarksSheet().environmentObject(model) }
         .sheet(isPresented: $model.showHistory) { HistorySheet().environmentObject(model) }
@@ -172,6 +112,80 @@ struct BrowserChrome: View {
             } else if !model.isEditingAddress {
                 syncAddressDraft()
             }
+        }
+    }
+
+    private var coreContent: some View {
+        ZStack {
+            webStack
+            pageOverlay
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !model.activeTab.isStartPage {
+                topChrome
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                if model.showFind {
+                    findBar
+                }
+                bottomToolbar
+            }
+        }
+        .background(LanTheme.chrome(scheme).ignoresSafeArea())
+        .overlay(alignment: .leading) {
+            if model.showSidebar {
+                sidebarOverlay
+            }
+        }
+        .overlay(alignment: .top) {
+            bannerOverlay
+        }
+        .animation(.easeOut(duration: 0.2), value: model.banner)
+        .preferredColorScheme(model.preferredColorScheme)
+    }
+
+    @ViewBuilder
+    private var pageOverlay: some View {
+        if !model.routes.isReady(for: model.activeTab.url.host)
+            && !model.activeTab.isStartPage
+            && !model.activeTab.showsContent {
+            routeWaitingView
+        } else if case .failed(let message) = model.activeTab.phase, !model.activeTab.isStartPage {
+            webErrorView(message)
+        }
+
+        if model.isEditingAddress && !addressDraft.isEmpty {
+            suggestionsOverlay
+        }
+
+        if model.voiceActive {
+            SiriEdgeGlowView(level: model.voice.level, phase: model.voice.phase)
+                .zIndex(29)
+
+            VoiceOverlayView()
+                .environmentObject(model)
+                .environmentObject(model.agent)
+                .environmentObject(model.agentProfiles)
+                .zIndex(30)
+        }
+    }
+
+    @ViewBuilder
+    private var bannerOverlay: some View {
+        if let banner = model.banner {
+            Text(banner)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(model.bannerGood ? .primary : .white)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(model.bannerGood ? Color(.secondarySystemBackground) : Color.red, in: Capsule())
+                .padding(.top, 56)
+                .padding(.horizontal, 24)
+                .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 
