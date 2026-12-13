@@ -131,12 +131,7 @@ struct BrowserWebView: UIViewRepresentable {
             }
         }
 
-        guard context.coordinator.appliedNonce != commandNonce else { return }
-        context.coordinator.appliedNonce = commandNonce
-        if let command {
-            context.coordinator.handle(command, webView: webView)
-        }
-
+        // 页面操作命令和普通 BrowserCommand 走不同的通道，不能共用同一个 nonce guard。
         if let pageCommand,
            pageCommand.tabID == tabID,
            context.coordinator.lastPageCommandID != pageCommand.id {
@@ -144,6 +139,12 @@ struct BrowserWebView: UIViewRepresentable {
             webView.evaluateJavaScript(pageCommand.script) { result, error in
                 onPageResult(pageCommand.id, result, error?.localizedDescription)
             }
+        }
+
+        guard context.coordinator.appliedNonce != commandNonce else { return }
+        context.coordinator.appliedNonce = commandNonce
+        if let command {
+            context.coordinator.handle(command, webView: webView)
         }
     }
 

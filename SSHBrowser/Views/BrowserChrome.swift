@@ -162,9 +162,6 @@ struct BrowserChrome: View {
         }
 
         if model.voiceActive {
-            SiriEdgeGlowView(level: model.voice.level, phase: model.voice.phase)
-                .zIndex(29)
-
             VoiceOverlayView()
                 .environmentObject(model)
                 .zIndex(30)
