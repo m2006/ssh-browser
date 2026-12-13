@@ -93,6 +93,12 @@ struct BrowserChrome: View {
             model.isEditingAddress = false
             addressFocused = false
         }
+        .onChange(of: model.voice.phase) { _, phase in
+            if case .failed(let message) = phase {
+                model.flash(message, good: false)
+                model.stopVoiceConversation()
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else {
                 model.agent.flushSession()
@@ -161,11 +167,6 @@ struct BrowserChrome: View {
             suggestionsOverlay
         }
 
-        if model.voiceActive {
-            VoiceOverlayView()
-                .environmentObject(model)
-                .zIndex(30)
-        }
     }
 
     @ViewBuilder
@@ -258,21 +259,7 @@ struct BrowserChrome: View {
     }
 
     private var agentChromeButton: some View {
-        Image(systemName: "sparkles")
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(.primary)
-            .frame(width: 32, height: 32)
-            .background(Color(.secondarySystemBackground), in: Circle())
-            .contentShape(Circle())
-            .onTapGesture {
-                model.showAgent = true
-            }
-            .onLongPressGesture(minimumDuration: 0.45) {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                model.startVoiceConversation()
-            }
-            .accessibilityLabel("智能体，轻点聊天，长按语音")
-            .accessibilityAddTraits(.isButton)
+        AgentEntryButton(style: .toolbar)
     }
 
     private var addressCapsule: some View {
@@ -822,21 +809,7 @@ struct StartPageView: View {
                         .accessibilityLabel("打开侧边栏")
 
                         Spacer()
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(primaryText)
-                            .frame(width: 34, height: 34)
-                            .background(.ultraThinMaterial, in: Circle())
-                            .contentShape(Circle())
-                            .onTapGesture {
-                                model.showAgent = true
-                            }
-                            .onLongPressGesture(minimumDuration: 0.45) {
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                model.startVoiceConversation()
-                            }
-                            .accessibilityLabel("智能体，轻点聊天，长按语音")
-                            .accessibilityAddTraits(.isButton)
+                        AgentEntryButton(style: .startPage(primaryText))
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
