@@ -81,6 +81,19 @@ struct AgentChatMessage: Identifiable, Equatable, Codable {
     }
 }
 
+enum AgentModelSource: String, Codable, CaseIterable, Identifiable {
+    case remote
+    case system
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .remote: return "远程接口"
+        case .system: return "本地系统模型"
+        }
+    }
+}
+
 enum AgentAction: Equatable {
     case openURL(URL)
     case search(String)
@@ -98,6 +111,9 @@ final class AgentStore: ObservableObject {
     }
     @Published var modelName: String {
         didSet { defaults.set(modelName, forKey: Keys.modelName) }
+    }
+    @Published var modelSource: AgentModelSource {
+        didSet { defaults.set(modelSource.rawValue, forKey: Keys.modelSource) }
     }
     @Published private(set) var hasAPIKey = false
     /// 当前模型是否接受 image_url。关闭后图片只用本机 OCR 文本发送。
@@ -120,6 +136,7 @@ final class AgentStore: ObservableObject {
         static let baseURL = "lan.browser.agent.baseURL"
         static let modelName = "lan.browser.agent.modelName"
         static let supportsImages = "lan.browser.agent.supportsImages"
+        static let modelSource = "lan.browser.agent.modelSource"
     }
 
     private struct ToolCall {
@@ -143,6 +160,7 @@ final class AgentStore: ObservableObject {
     init() {
         baseURL = defaults.string(forKey: Keys.baseURL) ?? ""
         modelName = defaults.string(forKey: Keys.modelName) ?? ""
+        modelSource = AgentModelSource(rawValue: defaults.string(forKey: Keys.modelSource) ?? "") ?? .remote
         if UserDefaults.standard.object(forKey: Keys.supportsImages) == nil {
             supportsImages = true
         } else {
@@ -156,11 +174,17 @@ final class AgentStore: ObservableObject {
     }
 
     var isConfigured: Bool {
+        if modelSource == .system {
+            return LocalModelService.availability.isAvailable
+        }
         let endpoint = normalizedEndpoint
         return endpoint != nil && !modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && hasAPIKey
     }
 
     var statusLine: String {
+        if modelSource == .system {
+            return LocalModelService.availability.isAvailable ? "本地系统模型" : "本地模型不可用"
+        }
         if isConfigured {
             let model = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
             return model.isEmpty ? "已配置" : model
@@ -278,14 +302,29 @@ final class AgentStore: ObservableObject {
         guard !prompt.isEmpty else { return }
         guard !isBusy else { return }
 
-        guard isConfigured, let endpoint = normalizedEndpoint, let key = apiKey(), !key.isEmpty else {
-            messages.append(AgentChatMessage(role: .systemNote, text: "还没有配置智能体接口。请到设置 → 智能体里填写地址、密钥和模型名。"))
-            return
-        }
-
-        if proxyExpected && (!proxyReady || proxySpec == nil) {
-            messages.append(AgentChatMessage(role: .systemNote, text: "代理还没有就绪。选了代理时，智能体请求不会偷偷直连。连上 SSH 后再试。"))
-            return
+        let endpoint: URL?
+        let key: String
+        if modelSource == .system {
+            guard LocalModelService.availability.isAvailable else {
+                messages.append(AgentChatMessage(role: .systemNote, text: "本地系统模型不可用：\(LocalModelService.availability.detail)"))
+                return
+            }
+            endpoint = nil
+            key = ""
+        } else {
+            guard let remoteEndpoint = normalizedEndpoint,
+                  let remoteKey = apiKey(),
+                  !remoteKey.isEmpty,
+                  !modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                messages.append(AgentChatMessage(role: .systemNote, text: "还没有配置智能体接口。请到设置 → 智能体里填写地址、密钥和模型名。"))
+                return
+            }
+            if proxyExpected && (!proxyReady || proxySpec == nil) {
+                messages.append(AgentChatMessage(role: .systemNote, text: "代理还没有就绪。选了代理时，智能体请求不会偷偷直连。连上 SSH 后再试。"))
+                return
+            }
+            endpoint = remoteEndpoint
+            key = remoteKey
         }
 
         let attachmentContext = Self.attachmentContext(from: attachments)
@@ -335,6 +374,13 @@ final class AgentStore: ObservableObject {
         ## 当前页面
         \(page.summaryForPrompt)
         """
+
+        if modelSource == .system {
+            await sendLocal(prompt: prompt, attachments: attachments, systemPrompt: systemPrompt)
+            return
+        }
+        guard let endpoint, !key.isEmpty else { return }
+
         var apiMessages: [[String: Any]] = [
             ["role": "system", "content": systemPrompt]
         ]
@@ -492,6 +538,60 @@ final class AgentStore: ObservableObject {
         }
 
         messages.append(AgentChatMessage(role: .systemNote, text: "工具调用次数过多，已停止。"))
+    }
+
+    private func sendLocal(
+        prompt: String,
+        attachments: [AgentAttachmentPayload],
+        systemPrompt: String
+    ) async {
+        let bubbleIndex = messages.count
+        messages.append(AgentChatMessage(role: .assistant, text: "", isStreaming: true))
+
+        let historyText = messages.dropLast()
+            .filter { $0.role != .systemNote && !$0.text.isEmpty }
+            .suffix(8)
+            .map { message -> String in
+                let role = message.role == .user ? "用户" : "助手"
+                return "\(role)：\(String(message.text.prefix(600)))"
+            }
+            .joined(separator: "\n")
+
+        var localPrompt = prompt
+        let attached = Self.attachmentText(attachments)
+        if !attached.isEmpty {
+            localPrompt += "\n\n[附件内容]\n" + String(attached.prefix(12_000))
+        }
+        let instructions = systemPrompt + """
+
+        ## 本地模式
+        当前运行在本地系统模型，不能调用浏览器工具。请直接回答，不要声称已经操作网页。
+
+        ## 对话历史
+        \(historyText.isEmpty ? "（无）" : historyText)
+        """
+
+        do {
+            var latest = ""
+            try await LocalModelService.stream(instructions: instructions, prompt: localPrompt) { partial in
+                latest = partial
+                self.updateStreaming(messageIndex: bubbleIndex, text: partial, reasoning: "")
+            }
+            if latest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                finalizeBubble(at: bubbleIndex, text: "本地模型没有生成内容。可以换个说法再试。", failed: true)
+            } else {
+                finalizeBubble(at: bubbleIndex, text: latest)
+            }
+        } catch {
+            if Task.isCancelled {
+                appendCancelledNote(at: bubbleIndex)
+            } else {
+                let message = error.localizedDescription
+                lastError = message
+                finalizeBubble(at: bubbleIndex, text: "", failed: true)
+                messages.append(AgentChatMessage(role: .systemNote, text: "本地模型失败：\(message)"))
+            }
+        }
     }
 
     // MARK: - 附件

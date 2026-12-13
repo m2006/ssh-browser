@@ -1325,65 +1325,110 @@ struct AgentSettingsView: View {
     var body: some View {
         Form {
             Section {
-                TextField("接口地址", text: $agent.baseURL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                TextField("模型名", text: $agent.modelName)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                if revealKey {
-                    TextField("API 密钥", text: $apiKeyDraft)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } else {
-                    SecureField(agent.hasAPIKey ? "API 密钥（已保存，输入新值可替换）" : "API 密钥", text: $apiKeyDraft)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-                Toggle("显示密钥", isOn: $revealKey)
-                Toggle("模型支持图片输入", isOn: $agent.supportsImages)
-                Button("保存密钥") {
-                    do {
-                        try agent.setAPIKey(apiKeyDraft)
-                        apiKeyDraft = ""
-                        saveMessage = agent.hasAPIKey ? "密钥已保存到钥匙串" : "已清除密钥"
-                    } catch {
-                        saveMessage = error.localizedDescription
+                Picker("回复来源", selection: $agent.modelSource) {
+                    ForEach(AgentModelSource.allCases) { source in
+                        Text(source.title).tag(source)
                     }
                 }
-                if agent.hasAPIKey {
-                    Button("清除密钥", role: .destructive) {
-                        try? agent.setAPIKey("")
-                        apiKeyDraft = ""
-                        saveMessage = "已清除密钥"
-                    }
-                }
-                if let saveMessage {
-                    Text(saveMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            } header: {
-                Text("OpenAI 兼容接口")
-            } footer: {
-                Text("地址可填 https://api.openai.com/v1 或完整的 …/chat/completions。密钥不会写入普通设置，只进本机钥匙串。澜览不内置任何第三方密钥。\n\n关闭「模型支持图片输入」后，图片会先用本机 OCR 转成文字再发送；接口不接受图片时也会自动降级重试。")
-            }
-
-            Section("状态") {
-                LabeledContent("配置") {
+                LabeledContent("状态") {
                     Text(agent.isConfigured ? "可用" : "未完成")
                         .foregroundStyle(.secondary)
                 }
+            } header: {
+                Text("模型来源")
+            } footer: {
+                Text(agent.modelSource == .system
+                     ? "本地系统模型由 iOS 26 的 Apple Intelligence 提供，文字在本机生成，不上传。"
+                     : "远程接口使用你自己填写的 OpenAI 兼容服务。")
+            }
+
+            if agent.modelSource == .remote {
+                remoteSection
+                statusSection
+            } else {
+                localSection
             }
         }
         .lanFormBackground()
         .navigationTitle("智能体")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            if apiKeyDraft.isEmpty {
-                apiKeyDraft = ""
+    }
+
+    @ViewBuilder
+    private var remoteSection: some View {
+        Section {
+            TextField("接口地址", text: $agent.baseURL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+            TextField("模型名", text: $agent.modelName)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if revealKey {
+                TextField("API 密钥", text: $apiKeyDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            } else {
+                SecureField(agent.hasAPIKey ? "API 密钥（已保存，输入新值可替换）" : "API 密钥", text: $apiKeyDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
             }
+            Toggle("显示密钥", isOn: $revealKey)
+            Toggle("模型支持图片输入", isOn: $agent.supportsImages)
+            Button("保存密钥") {
+                do {
+                    try agent.setAPIKey(apiKeyDraft)
+                    apiKeyDraft = ""
+                    saveMessage = agent.hasAPIKey ? "密钥已保存到钥匙串" : "已清除密钥"
+                } catch {
+                    saveMessage = error.localizedDescription
+                }
+            }
+            if agent.hasAPIKey {
+                Button("清除密钥", role: .destructive) {
+                    try? agent.setAPIKey("")
+                    apiKeyDraft = ""
+                    saveMessage = "已清除密钥"
+                }
+            }
+            if let saveMessage {
+                Text(saveMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("OpenAI 兼容接口")
+        } footer: {
+            Text("地址可填 https://api.openai.com/v1 或完整的 …/chat/completions。密钥不会写入普通设置，只进本机钥匙串。\n\n关闭「模型支持图片输入」后，图片会先用本机 OCR 转成文字再发送。")
+        }
+    }
+
+    @ViewBuilder
+    private var statusSection: some View {
+        Section("状态") {
+            LabeledContent("配置") {
+                Text(agent.isConfigured ? "可用" : "未完成")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var localSection: some View {
+        Section {
+            LabeledContent("模型") {
+                Text("Apple Foundation Models")
+                    .foregroundStyle(.secondary)
+            }
+            LabeledContent("可用性") {
+                Text(LocalModelService.availability.detail)
+                    .foregroundStyle(LocalModelService.availability.isAvailable ? Color.secondary : Color.orange)
+                    .multilineTextAlignment(.trailing)
+            }
+        } header: {
+            Text("本地系统模型")
+        } footer: {
+            Text("需要 iOS 26 和支持 Apple Intelligence 的设备；首次使用前请确认系统已开启 Apple Intelligence。不支持时会自动提示，不会偷偷改回远程接口。")
         }
     }
 }
