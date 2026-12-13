@@ -20,76 +20,73 @@ struct SiriEdgeGlowView: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
             let time = context.date.timeIntervalSinceReferenceDate
-            let degrees = time * 52
-            let breath = 0.62 + 0.20 * sin(time * 1.7)
+            let speaking = phase == .speaking
+            let speed = speaking ? 120.0 : 58.0
+            let degrees = time * speed
+            let breath = 0.58 + 0.30 * (0.5 + 0.5 * sin(time * 1.7))
             let boost = min(0.35, level * 0.8)
             let active = isActive
+            let hue = speaking ? sin(time * 1.4) * 150 : sin(time * 0.3) * 10
+            let thickness = 30 + min(10, level * 14)
 
             ZStack {
-                Color.black.opacity(active ? 0.10 : 0)
+                Color.black.opacity(active ? 0.06 : 0)
 
                 ZStack {
-                    // 外层：大面积柔光
-                    RoundedRectangle(cornerRadius: 34, style: .continuous)
-                        .stroke(
+                    Rectangle()
+                        .strokeBorder(
                             AngularGradient(
                                 gradient: Gradient(colors: colors),
                                 center: .center,
                                 angle: .degrees(degrees)
                             ),
-                            lineWidth: 34
+                            lineWidth: thickness
                         )
-                        .blur(radius: 34)
+                        .blur(radius: 32)
                         .opacity(active ? breath : 0)
 
-                    // 第二层反向色彩，制造混色而不是单一蓝
-                    RoundedRectangle(cornerRadius: 34, style: .continuous)
-                        .stroke(
+                    Rectangle()
+                        .strokeBorder(
                             AngularGradient(
                                 gradient: Gradient(colors: Array(colors.reversed())),
                                 center: .center,
                                 angle: .degrees(-degrees * 0.7 + 48)
                             ),
-                            lineWidth: 24
+                            lineWidth: max(16, thickness * 0.7)
                         )
-                        .blur(radius: 24)
-                        .opacity(active ? 0.5 : 0)
+                        .blur(radius: 20)
+                        .opacity(active ? 0.45 : 0)
 
-                    // 中层：更亮的光带
-                    RoundedRectangle(cornerRadius: 34, style: .continuous)
-                        .stroke(
+                    Rectangle()
+                        .strokeBorder(
                             AngularGradient(
                                 gradient: Gradient(colors: colors),
                                 center: .center,
                                 angle: .degrees(degrees + 14)
                             ),
-                            lineWidth: 14
+                            lineWidth: 12
                         )
-                        .blur(radius: 13)
-                        .opacity(active ? 0.82 + boost : 0)
+                        .blur(radius: 10)
+                        .opacity(active ? 0.85 + boost : 0)
 
-                    // 内层：细亮线
-                    RoundedRectangle(cornerRadius: 34, style: .continuous)
-                        .stroke(
+                    Rectangle()
+                        .strokeBorder(
                             AngularGradient(
                                 gradient: Gradient(colors: colors),
                                 center: .center,
                                 angle: .degrees(degrees + 24)
                             ),
-                            lineWidth: 3
+                            lineWidth: 2
                         )
-                        .blur(radius: 2)
+                        .blur(radius: 1.2)
                         .opacity(active ? 0.95 : 0)
                 }
-                .padding(3)
-                .scaleEffect(1 + min(0.012, level * 0.02))
-                .hueRotation(.degrees(sin(time * 0.4) * 14))
+                .hueRotation(.degrees(hue))
             }
-            .animation(.easeInOut(duration: 0.5), value: phase)
+            .animation(.easeInOut(duration: 0.4), value: phase)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(false)
-        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
     }
 
     private var isActive: Bool {

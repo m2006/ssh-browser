@@ -19,57 +19,41 @@ struct VoiceOverlayView: View {
     }
 
     private var dock: some View {
-        VStack(spacing: 8) {
-            if !transcriptText.isEmpty {
-                Text(transcriptText)
-                    .font(.footnote)
+        HStack(spacing: 8) {
+            AgentAvatarView(profile: profiles.active, size: 24)
+
+            Text(model.voice.phase.title)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+
+            if !model.voice.liveTranscript.isEmpty {
+                Text(model.voice.liveTranscript)
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(
-                        LanTheme.elevated(scheme),
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    )
+                    .lineLimit(1)
             }
 
-            HStack(spacing: 12) {
-                AgentAvatarView(profile: profiles.active, size: 34)
+            Spacer(minLength: 4)
+            waveform
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(model.voice.phase.title)
-                        .font(.subheadline.weight(.medium))
-                    Text(subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 6)
-                waveform
-                Button {
-                    model.stopVoiceConversation()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 30, height: 30)
-                        .background(LanTheme.chip(scheme), in: Circle())
-                }
-                .accessibilityLabel("结束语音")
+            Button {
+                model.stopVoiceConversation()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(LanTheme.chip(scheme), in: Circle())
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(
-                LanTheme.elevated(scheme),
-                in: Capsule()
-            )
-            .overlay(Capsule().stroke(LanTheme.border(scheme), lineWidth: 0.5))
-            .contentShape(Capsule())
-            .onTapGesture {
-                model.voice.interrupt()
-            }
+            .accessibilityLabel("结束语音")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(LanTheme.elevated(scheme), in: Capsule())
+        .overlay(Capsule().stroke(LanTheme.border(scheme), lineWidth: 0.5))
+        .contentShape(Capsule())
+        .onTapGesture {
+            model.voice.interrupt()
         }
     }
 
@@ -78,15 +62,15 @@ struct VoiceOverlayView: View {
             ForEach(0..<5, id: \.self) { index in
                 Capsule()
                     .fill(Color.primary.opacity(0.8))
-                    .frame(width: 3, height: barHeight(index))
+                    .frame(width: 2.5, height: barHeight(index))
             }
         }
-        .frame(width: 30, height: 26)
+        .frame(width: 24, height: 20)
         .animation(.easeOut(duration: 0.15), value: model.voice.level)
     }
 
     private func barHeight(_ index: Int) -> CGFloat {
-        let base: [CGFloat] = [10, 18, 24, 16, 8]
+        let base: [CGFloat] = [7, 14, 18, 12, 6]
         let factor = 0.55 + model.voice.level * 2.2
         let idle = model.voice.phase == .listening || model.voice.phase == .speaking
         return max(4, base[index] * (idle ? factor : 0.5))
