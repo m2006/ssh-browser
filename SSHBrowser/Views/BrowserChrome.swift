@@ -167,8 +167,6 @@ struct BrowserChrome: View {
 
             VoiceOverlayView()
                 .environmentObject(model)
-                .environmentObject(model.agent)
-                .environmentObject(model.agentProfiles)
                 .zIndex(30)
         }
     }

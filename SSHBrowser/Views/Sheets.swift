@@ -547,6 +547,15 @@ struct SettingsSheet: View {
                     .environmentObject(model.agentProfiles)
                     .environmentObject(model.agentMemory)
             }
+            SettingsRowDivider()
+            SettingsNavRow(
+                "waveform",
+                "语音",
+                detail: model.voice.selectedVoiceID == nil ? "自动音色" : "已选择"
+            ) {
+                VoiceSettingsView()
+                    .environmentObject(model.voice)
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import NaturalLanguage
 import Speech
 
 /// 语音对话状态机：本机识别 + 本机朗读。
@@ -27,6 +28,16 @@ final class VoiceSessionController: NSObject, ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var liveTranscript = ""
     @Published private(set) var level: CGFloat = 0
+    /// nil 表示自动选择系统里质量最高的音色。
+    @Published var selectedVoiceID: String? = UserDefaults.standard.string(forKey: "lan.browser.voice.id") {
+        didSet {
+            if let selectedVoiceID {
+                UserDefaults.standard.set(selectedVoiceID, forKey: "lan.browser.voice.id")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "lan.browser.voice.id")
+            }
+        }
+    }
     @Published var isMuted = false {
         didSet {
             guard phase != .thinking, phase != .speaking else { return }
@@ -94,11 +105,12 @@ final class VoiceSessionController: NSObject, ObservableObject {
             return
         }
         phase = .speaking
+        let language = Self.languageCode(for: clean)
         let utterance = AVSpeechUtterance(string: clean)
-        utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
-        utterance.rate = 0.48
-        utterance.pitchMultiplier = 1.0
-        utterance.postUtteranceDelay = 0.1
+        utterance.voice = resolvedVoice(for: language)
+        utterance.rate = language == "en-US" ? 0.50 : 0.48
+        utterance.pitchMultiplier = 1.04
+        utterance.postUtteranceDelay = 0.08
         synthesizer.speak(utterance)
     }
 
@@ -267,6 +279,81 @@ final class VoiceSessionController: NSObject, ObservableObject {
         Task { @MainActor [weak self] in
             self?.level = value
         }
+    }
+
+    private static func languageCode(for text: String) -> String {
+        let dominant = NLLanguageRecognizer.dominantLanguage(for: text)
+        if dominant == .english { return "en-US" }
+        return "zh-CN"
+    }
+
+    /// 试听指定音色，不影响语音对话状态。
+    func preview(text: String, voiceID: String?) {
+        configureSession()
+        synthesizer.stopSpeaking(at: .immediate)
+        let language = Self.languageCode(for: text)
+        let utterance = AVSpeechUtterance(string: text)
+        let chosen = voiceID.flatMap { AVSpeechSynthesisVoice(identifier: $0) }
+        utterance.voice = chosen ?? Self.preferredVoice(for: language)
+        utterance.rate = language == "en-US" ? 0.50 : 0.48
+        utterance.pitchMultiplier = 1.04
+        synthesizer.speak(utterance)
+    }
+
+    private func resolvedVoice(for language: String) -> AVSpeechSynthesisVoice? {
+        if let selectedVoiceID,
+           let voice = AVSpeechSynthesisVoice(identifier: selectedVoiceID) {
+            let prefix = language.hasPrefix("en") ? "en" : "zh"
+            if voice.language.lowercased().hasPrefix(prefix) {
+                return voice
+            }
+        }
+        return Self.preferredVoice(for: language)
+    }
+
+    static func availableVoices() -> [AVSpeechSynthesisVoice] {
+        AVSpeechSynthesisVoice.speechVoices()
+            .filter { voice in
+                let language = voice.language.lowercased()
+                return language.hasPrefix("zh") || language.hasPrefix("en")
+            }
+            .sorted { lhs, rhs in
+                if lhs.quality.rawValue != rhs.quality.rawValue {
+                    return lhs.quality.rawValue > rhs.quality.rawValue
+                }
+                if lhs.language != rhs.language {
+                    return lhs.language < rhs.language
+                }
+                return lhs.name < rhs.name
+            }
+    }
+
+    static func qualityTitle(_ voice: AVSpeechSynthesisVoice) -> String {
+        switch voice.quality {
+        case .premium: return "高级"
+        case .enhanced: return "增强"
+        default: return "默认"
+        }
+    }
+
+    /// 优先使用系统里质量最高的中文 / 英文声音（用户下载增强音色后会自动生效）。
+    private static func preferredVoice(for language: String) -> AVSpeechSynthesisVoice? {
+        let prefix = language.hasPrefix("en") ? "en" : "zh"
+        let candidates = AVSpeechSynthesisVoice.speechVoices().filter {
+            $0.language.lowercased().hasPrefix(prefix)
+        }
+        guard !candidates.isEmpty else {
+            return AVSpeechSynthesisVoice(language: language)
+        }
+        return candidates.sorted { lhs, rhs in
+            if lhs.quality.rawValue != rhs.quality.rawValue {
+                return lhs.quality.rawValue > rhs.quality.rawValue
+            }
+            let lhsExact = lhs.language.lowercased() == language.lowercased()
+            let rhsExact = rhs.language.lowercased() == language.lowercased()
+            if lhsExact != rhsExact { return lhsExact }
+            return lhs.name < rhs.name
+        }.first
     }
 }
 
