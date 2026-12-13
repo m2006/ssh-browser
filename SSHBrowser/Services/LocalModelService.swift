@@ -78,9 +78,9 @@ enum LocalModelService {
         if #available(iOS 26.0, *) {
             let session = LanguageModelSession(instructions: instructions)
             do {
-                for try await partial in session.streamResponse(to: prompt) {
+                for try await snapshot in session.streamResponse(to: prompt) {
                     if Task.isCancelled { throw LocalModelError.cancelled }
-                    onDelta(partial)
+                    onDelta(snapshot.content)
                 }
             } catch is CancellationError {
                 throw LocalModelError.cancelled
