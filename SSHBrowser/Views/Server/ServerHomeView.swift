@@ -2,9 +2,6 @@ import SwiftUI
 
 struct RouteSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var snapshot: ServerSnapshot?
-    @State private var loading = false
-    @State private var snapshotError: String?
 
     var body: some View {
         NavigationStack {
@@ -24,6 +21,9 @@ struct ServerHomeView: View {
     @EnvironmentObject private var routes: RouteCenter
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
+    @State private var snapshot: ServerSnapshot?
+    @State private var loading = false
+    @State private var snapshotError: String?
 
     var body: some View {
         NavigationStack {
