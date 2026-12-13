@@ -164,10 +164,17 @@ private struct MarkdownLines: View {
     }
 
     private func inline(_ value: String) -> Text {
-        if let attributed = try? AttributedString(
+        if var attributed = try? AttributedString(
             markdown: value,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) {
+            // 链接也使用主文字色，避免浅色模式下一片系统蓝。
+            let linkRanges = attributed.runs.compactMap { run -> Range<AttributedString.Index>? in
+                run.link == nil ? nil : run.range
+            }
+            for range in linkRanges {
+                attributed[range].foregroundColor = .primary
+            }
             return Text(attributed)
         }
         return Text(value)

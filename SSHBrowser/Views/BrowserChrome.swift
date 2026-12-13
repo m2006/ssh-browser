@@ -4,6 +4,7 @@ import UIKit
 struct BrowserChrome: View {
     @EnvironmentObject private var model: BrowserModel
     @EnvironmentObject private var prefs: PreferencesStore
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
     @State private var addressDraft = ""
     @FocusState private var addressFocused: Bool
@@ -48,7 +49,7 @@ struct BrowserChrome: View {
                 bottomToolbar
             }
         }
-        .background(Color(.systemBackground).ignoresSafeArea())
+        .background(LanTheme.chrome(scheme).ignoresSafeArea())
         .overlay(alignment: .leading) {
             if model.showSidebar {
                 sidebarOverlay
@@ -112,7 +113,6 @@ struct BrowserChrome: View {
                 .presentationDetents([.fraction(0.86), .large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(24)
-                .presentationBackground(Color(.systemBackground))
         }
         .fullScreenCover(isPresented: $model.showAgentHome) {
             AgentHomeView()
@@ -213,8 +213,7 @@ struct BrowserChrome: View {
             }
         }
         .background {
-            Rectangle()
-                .fill(.bar)
+            LanTheme.chrome(scheme)
                 .ignoresSafeArea(edges: .top)
         }
     }
@@ -404,7 +403,7 @@ struct BrowserChrome: View {
                 }
                 .listStyle(.plain)
                 .frame(maxHeight: 280)
-                .background(Color(.systemBackground))
+                .background(LanTheme.elevated(scheme))
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
                 .padding(.horizontal, 12)
@@ -500,8 +499,7 @@ struct BrowserChrome: View {
         .padding(.top, 8)
         .padding(.bottom, 8)
         .background {
-            Rectangle()
-                .fill(.bar)
+            LanTheme.chrome(scheme)
                 .ignoresSafeArea(edges: .bottom)
         }
     }
@@ -646,7 +644,7 @@ struct BrowserChrome: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemBackground))
+        .background(LanBackground())
     }
 
     private func webErrorView(_ message: String) -> some View {
@@ -682,7 +680,7 @@ struct BrowserChrome: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemBackground))
+        .background(LanBackground())
     }
 
     private func handle(_ event: BrowserWebView.WebViewEvent, tabID: UUID) {

@@ -56,6 +56,13 @@ enum LanTheme {
     static func border(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045)
     }
+
+    /// 顶栏 / 底栏：和页面背景同一套石墨色，避免深色下「上方纯黑、下方渐变」。
+    static func chrome(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.045, green: 0.045, blue: 0.050)
+            : Color(red: 0.965, green: 0.965, blue: 0.968)
+    }
 }
 
 /// 全局背景：深色带一点蓝紫，浅色是柔和冷白，替代各页面的纯黑。
