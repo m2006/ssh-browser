@@ -178,7 +178,7 @@ struct BrowserChrome: View {
         if let banner = model.banner {
             Text(banner)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(model.bannerGood ? .primary : .white)
+                .foregroundStyle(model.bannerGood ? Color.primary : Color.white)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
