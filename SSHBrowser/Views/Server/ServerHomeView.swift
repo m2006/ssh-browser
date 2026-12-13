@@ -2,6 +2,9 @@ import SwiftUI
 
 struct RouteSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @State private var snapshot: ServerSnapshot?
+    @State private var loading = false
+    @State private var snapshotError: String?
 
     var body: some View {
         NavigationStack {
@@ -27,6 +30,9 @@ struct ServerHomeView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     statusCard
+                    if routes.socksPort != nil {
+                        liveSection
+                    }
                     infoCard
                     comingSoonCard
                 }
@@ -121,6 +127,97 @@ struct ServerHomeView: View {
         )
     }
 
+    private var liveSection: some View {
+        VStack(spacing: 16) {
+            if loading && snapshot == nil {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("正在读取服务器状态…")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 4)
+            }
+
+            if let snapshotError {
+                Text(snapshotError)
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 4)
+            }
+
+            if let snapshot {
+                SettingsGroup("系统") {
+                    SettingsInfoRow(icon: "desktopcomputer", title: "系统", value: snapshot.osName)
+                    SettingsRowDivider()
+                    SettingsInfoRow(icon: "cpu", title: "内核", value: snapshot.kernel)
+                    SettingsRowDivider()
+                    SettingsInfoRow(icon: "clock", title: "运行时间", value: snapshot.uptime)
+                    SettingsRowDivider()
+                    SettingsInfoRow(icon: "number", title: "CPU 核心", value: "\(snapshot.cpuCount)")
+                }
+
+                SettingsGroup("资源") {
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack {
+                            Label("内存", systemImage: "memorychip")
+                                .font(.subheadline)
+                            Spacer()
+                            Text("\(ServerSnapshot.gb(snapshot.memoryUsedMB)) / \(ServerSnapshot.gb(snapshot.memoryTotalMB))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        ProgressView(value: snapshot.memoryProgress)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+
+                    SettingsRowDivider()
+
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack {
+                            Label("磁盘", systemImage: "internaldrive")
+                                .font(.subheadline)
+                            Spacer()
+                            Text("\(ServerSnapshot.gb(snapshot.diskUsedMB)) / \(ServerSnapshot.gb(snapshot.diskTotalMB)) · \(snapshot.diskPercent)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        ProgressView(value: snapshot.diskProgress)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+
+                    SettingsRowDivider()
+
+                    SettingsInfoRow(
+                        icon: "waveform.path.ecg",
+                        title: "负载",
+                        value: String(format: "%.2f / %.2f / %.2f", snapshot.load1, snapshot.load5, snapshot.load15)
+                    )
+                }
+            }
+        }
+    }
+
+    private func refreshSnapshot() async {
+        guard routes.socksPort != nil else {
+            snapshot = nil
+            snapshotError = nil
+            return
+        }
+        loading = true
+        defer { loading = false }
+        do {
+            snapshot = try await model.fetchServerSnapshot()
+            snapshotError = nil
+        } catch {
+            snapshotError = error.localizedDescription
+        }
+    }
+
     private var infoCard: some View {
         SettingsGroup("当前服务器") {
             SettingsInfoRow(icon: "globe", title: "地址", value: serverAddress)
@@ -137,13 +234,13 @@ struct ServerHomeView: View {
 
     private var comingSoonCard: some View {
         SettingsGroup("服务器运维") {
-            SettingsInfoRow(icon: "gauge.with.dots.needle.33percent", title: "概览", value: "1.6")
+            SettingsInfoRow(icon: "gauge.with.dots.needle.33percent", title: "概览", value: "已接入")
             SettingsRowDivider()
-            SettingsInfoRow(icon: "terminal", title: "终端", value: "1.6")
+            SettingsInfoRow(icon: "terminal", title: "终端", value: "即将支持")
             SettingsRowDivider()
-            SettingsInfoRow(icon: "folder", title: "文件", value: "1.6")
+            SettingsInfoRow(icon: "folder", title: "文件", value: "即将支持")
             SettingsRowDivider()
-            SettingsInfoRow(icon: "shippingbox", title: "Docker / 服务 / 日志", value: "1.6")
+            SettingsInfoRow(icon: "shippingbox", title: "Docker / 服务 / 日志", value: "即将支持")
         }
     }
 

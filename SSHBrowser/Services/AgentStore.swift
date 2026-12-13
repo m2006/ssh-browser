@@ -102,6 +102,7 @@ enum AgentAction: Equatable {
     case clickElement(String)
     case fillElement(String, String)
     case scrollPage(String)
+    case serverStatus
 }
 
 @MainActor
@@ -366,6 +367,7 @@ final class AgentStore: ObservableObject {
         ## 能力
         你可以阅读用户当前网页，回答问题或总结；也可以调用工具打开网址、用当前搜索引擎搜索、新建标签页。
         你可以操作当前网页：先调用 page_snapshot 获取带 id 的元素，再 click_element / fill_element / scroll_page。
+        你可以调用 server_status 读取当前服务器的系统、CPU、内存、磁盘和负载。服务器写操作目前不支持。
         需要操作浏览器时请调用工具，不要假装已经完成了操作。用 Markdown 回答。
 
         ## 安全
@@ -780,6 +782,17 @@ final class AgentStore: ObservableObject {
                     "required": ["direction"]
                 ] as [String: Any]
             ] as [String: Any]
+        ],
+        [
+            "type": "function",
+            "function": [
+                "name": "server_status",
+                "description": "读取当前服务器的系统、CPU、内存、磁盘和负载（只读）",
+                "parameters": [
+                    "type": "object",
+                    "properties": [:] as [String: Any]
+                ] as [String: Any]
+            ] as [String: Any]
         ]
     ]
 
@@ -990,6 +1003,8 @@ final class AgentStore: ObservableObject {
         case "scroll_page":
             let direction = ((args["direction"] as? String) ?? "down").lowercased()
             return (.scrollPage(direction == "up" ? "up" : "down"), "已滚动页面")
+        case "server_status":
+            return (.serverStatus, "已读取服务器状态")
         default:
             return (nil, "未知工具：\(call.name)")
         }

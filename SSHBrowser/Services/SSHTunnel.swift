@@ -379,6 +379,11 @@ final class RouteCenter: ObservableObject {
         apply()
     }
 
+    /// 给上层只读运维命令使用；只读取当前 SSH 连接上的固定命令。
+    func runReadOnlyCommand(_ command: String, timeout: TimeInterval = 15) async throws -> String {
+        try await tunnel.runReadOnlyCommand(command, timeout: timeout)
+    }
+
     // MARK: - 掉线与自动恢复
 
     private var modeWantsSSH: Bool {
@@ -864,6 +869,24 @@ final class SSHTunnel: @unchecked Sendable {
             lock.lock()
             connections[id] = nil
             lock.unlock()
+        }
+    }
+
+    /// 只读运维命令：固定命令由上层拼好，不接受页面内容直接传入。
+    func runReadOnlyCommand(_ command: String, timeout: TimeInterval = 15) async throws -> String {
+        lock.lock()
+        let ssh = client
+        lock.unlock()
+        guard let ssh, ssh.isConnected else {
+            throw SSHTunnelError.message("服务器没有连接。")
+        }
+        do {
+            let buffer = try await TunnelRace.timeout(seconds: timeout) {
+                try await ssh.executeCommand(command, maxResponseSize: 128 * 1024, mergeStreams: true)
+            }
+            return String(decoding: buffer.readableBytesView, as: UTF8.self)
+        } catch is TunnelTimeout {
+            throw SSHTunnelError.message("服务器响应超时。")
         }
     }
 

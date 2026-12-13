@@ -612,6 +612,27 @@ final class BrowserModel: ObservableObject {
         flash("已清除 \(host) 的网站数据", good: true)
     }
 
+    func fetchServerSnapshot() async throws -> ServerSnapshot {
+        guard routes.mode == .ssh || routes.mode == .smart else {
+            throw SSHTunnelError.message("当前是本地直连，没有服务器。")
+        }
+        guard !routes.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw SSHTunnelError.message("还没有配置服务器。")
+        }
+        let command = #"""
+        printf '__OS__\n'; ( . /etc/os-release 2>/dev/null; printf '%s\n' "${PRETTY_NAME:-unknown}" )
+        printf '__UNAME__\n'; uname -srm
+        printf '__UPTIME__\n'; (uptime -p 2>/dev/null || uptime)
+        printf '__CPU__\n'; (nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)
+        printf '__LOAD__\n'; cat /proc/loadavg
+        printf '__MEM__\n'; free -m 2>/dev/null | awk 'NR==2{print $2" "$3" "$4" "$7}'
+        printf '__DISK__\n'; df -Pm / | awk 'NR==2{print $2" "$3" "$4" "$5}'
+        printf '__HOST__\n'; hostname
+        """#
+        let output = try await routes.runReadOnlyCommand(command)
+        return ServerSnapshot.parse(output)
+    }
+
     // MARK: - 语音对话
 
     func startVoiceConversation() {
@@ -687,6 +708,13 @@ final class BrowserModel: ObservableObject {
             )
         case .scrollPage(let direction):
             return await runAgentPageScript(tabID: activeTab.id, script: AgentPageScripts.scroll(direction: direction))
+        case .serverStatus:
+            do {
+                let snapshot = try await fetchServerSnapshot()
+                return snapshot.promptText
+            } catch {
+                return "读取服务器失败：\(error.localizedDescription)"
+            }
         }
     }
 
