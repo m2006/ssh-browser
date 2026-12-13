@@ -22,7 +22,7 @@ struct AgentEntryButton: View {
             }
 
             buttonSurface
-            Image(systemName: model.voiceActive ? "waveform" : "bubble.left.fill")
+            Image(systemName: model.voiceActive ? "waveform" : "water.waves")
                 .font(.system(size: iconSize, weight: .semibold))
                 .foregroundStyle(foreground)
         }
@@ -59,15 +59,15 @@ struct AgentEntryButton: View {
             let pulse = 0.5 + 0.5 * sin(time * 2.1)
             ZStack {
                 Circle()
-                    .fill(glowColor.opacity(0.12 + 0.06 * pulse))
-                    .frame(width: size * 1.65, height: size * 1.65)
-                    .blur(radius: 8)
-                    .scaleEffect(1 + 0.10 * pulse)
+                    .fill(glowColor.opacity(0.08 + 0.05 * pulse))
+                    .frame(width: size * 1.22, height: size * 1.22)
+                    .blur(radius: 3.5)
+                    .scaleEffect(1 + 0.05 * pulse)
 
                 Circle()
-                    .stroke(glowColor.opacity(0.20 + 0.12 * pulse), lineWidth: 1)
-                    .frame(width: size + 7, height: size + 7)
-                    .scaleEffect(1 + 0.05 * pulse)
+                    .stroke(glowColor.opacity(0.16 + 0.10 * pulse), lineWidth: 0.8)
+                    .frame(width: size + 3, height: size + 3)
+                    .scaleEffect(1 + 0.025 * pulse)
             }
         }
     }

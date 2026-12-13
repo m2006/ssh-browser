@@ -401,6 +401,16 @@ enum VoiceText {
             with: " ",
             options: .regularExpression
         )
+        // 不把 emoji 读出来。
+        text = String(text.filter { character in
+            !character.unicodeScalars.contains { scalar in
+                if scalar.value == 0xFE0F || scalar.value == 0x200D { return true }
+                if scalar.properties.isEmojiPresentation || scalar.properties.isEmojiModifier { return true }
+                // isEmoji 也包含 © ™ 等符号；ASCII 数字和字母保留。
+                if scalar.properties.isEmoji && !scalar.isASCII { return true }
+                return false
+            }
+        })
         text = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let limit = 1200
