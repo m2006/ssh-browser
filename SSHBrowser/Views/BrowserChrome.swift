@@ -58,11 +58,11 @@ struct BrowserChrome: View {
             if let banner = model.banner {
                 Text(banner)
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(model.bannerGood ? .primary : .white)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(model.bannerGood ? Color.accentColor : Color.red, in: Capsule())
+                    .background(model.bannerGood ? Color(.secondarySystemBackground) : Color.red, in: Capsule())
                     .padding(.top, 56)
                     .padding(.horizontal, 24)
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -70,7 +70,7 @@ struct BrowserChrome: View {
         }
         .animation(.easeOut(duration: 0.2), value: model.banner)
         .preferredColorScheme(model.preferredColorScheme)
-        .tint(Color.accentColor)
+        .tint(LanTheme.accent)
         .sheet(isPresented: $model.showTabs) { TabsSheet().environmentObject(model) }
         .sheet(isPresented: $model.showBookmarks) { BookmarksSheet().environmentObject(model) }
         .sheet(isPresented: $model.showHistory) { HistorySheet().environmentObject(model) }
@@ -757,7 +757,7 @@ struct ProgressLine: View {
             ZStack(alignment: .leading) {
                 Color.clear
                 Rectangle()
-                    .fill(Color.accentColor.opacity(progress.activeLoading ? 0.95 : 0))
+                    .fill(Color.primary.opacity(progress.activeLoading ? 0.95 : 0))
                     .frame(width: width)
                     .animation(.easeOut(duration: 0.12), value: progress.activeProgress)
             }

@@ -2,21 +2,22 @@ import SwiftUI
 
 enum LanTheme {
     /// Soft system blue for links/progress — not neon green.
-    static let accent = Color.accentColor
+    /// 不用系统蓝：用主文字色做单色强调，避免「AI 蓝」。
+    static let accent = Color.primary
     static let danger = Color.red
 
     static func backgroundColors(_ scheme: ColorScheme) -> [Color] {
         if scheme == .dark {
             return [
-                Color(red: 0.035, green: 0.045, blue: 0.075),
-                Color(red: 0.070, green: 0.090, blue: 0.150),
-                Color(red: 0.055, green: 0.070, blue: 0.115)
+                Color(red: 0.035, green: 0.035, blue: 0.040),
+                Color(red: 0.075, green: 0.075, blue: 0.082),
+                Color(red: 0.050, green: 0.050, blue: 0.056)
             ]
         }
         return [
-            Color(red: 0.975, green: 0.982, blue: 1.000),
-            Color(red: 0.925, green: 0.945, blue: 0.985),
-            Color(red: 0.950, green: 0.965, blue: 0.995)
+            Color(red: 0.975, green: 0.975, blue: 0.978),
+            Color(red: 0.925, green: 0.925, blue: 0.930),
+            Color(red: 0.955, green: 0.955, blue: 0.958)
         ]
     }
 
@@ -44,6 +45,14 @@ enum LanTheme {
         scheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045)
     }
 
+    static func userBubble(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.105) : Color.black.opacity(0.055)
+    }
+
+    static func userBubbleText(_ scheme: ColorScheme) -> Color {
+        Color.primary
+    }
+
     static func border(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045)
     }
@@ -58,30 +67,12 @@ struct LanBackground: View {
             LanTheme.background(scheme)
             RadialGradient(
                 colors: [
-                    LanTheme.accent.opacity(scheme == .dark ? 0.10 : 0.055),
+                    Color.white.opacity(scheme == .dark ? 0.035 : 0.0),
                     Color.clear
                 ],
                 center: .topLeading,
                 startRadius: 0,
                 endRadius: 430
-            )
-            RadialGradient(
-                colors: [
-                    Color.purple.opacity(scheme == .dark ? 0.075 : 0.045),
-                    Color.clear
-                ],
-                center: .topTrailing,
-                startRadius: 0,
-                endRadius: 380
-            )
-            RadialGradient(
-                colors: [
-                    Color.teal.opacity(scheme == .dark ? 0.06 : 0.035),
-                    Color.clear
-                ],
-                center: .bottomLeading,
-                startRadius: 0,
-                endRadius: 360
             )
         }
         .ignoresSafeArea()

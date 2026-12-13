@@ -103,9 +103,9 @@ struct AgentHomeView: View {
             HStack(spacing: 12) {
                 Image(systemName: "plus.bubble.fill")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(.primary)
                     .frame(width: 36, height: 36)
-                    .background(Color.accentColor.opacity(0.12), in: Circle())
+                    .background(Color.primary.opacity(0.08), in: Circle())
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("新对话")

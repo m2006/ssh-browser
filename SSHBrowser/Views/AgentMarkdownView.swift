@@ -14,10 +14,13 @@ struct AgentMarkdownView: View {
                     codeBlock(language: language, code: code)
                 case .lines(let lines):
                     MarkdownLines(lines: lines)
+                case .table(let header, let rows):
+                    MarkdownTable(header: header, rows: rows)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .tint(LanTheme.accent)
     }
 
     private func codeBlock(language: String, code: String) -> some View {
@@ -54,6 +57,53 @@ struct AgentMarkdownView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
         )
+    }
+}
+
+private struct MarkdownTable: View {
+    let header: [String]
+    let rows: [[String]]
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 0) {
+                row(header, isHeader: true)
+                Divider()
+                ForEach(rows.indices, id: \.self) { index in
+                    row(rows[index], isHeader: false)
+                    if index != rows.indices.last {
+                        Divider()
+                    }
+                }
+            }
+            .background(LanTheme.surface(scheme), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(LanTheme.border(scheme), lineWidth: 0.5)
+            )
+        }
+    }
+
+    private func row(_ cells: [String], isHeader: Bool) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(header.indices, id: \.self) { index in
+                Text(index < cells.count ? cells[index] : "")
+                    .font(isHeader ? .caption.weight(.semibold) : .caption)
+                    .foregroundStyle(isHeader ? .primary : .secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(minWidth: 78, maxWidth: 220, alignment: .leading)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+
+                if index != header.indices.last {
+                    Rectangle()
+                        .fill(LanTheme.separator(scheme))
+                        .frame(width: 0.5)
+                }
+            }
+        }
+        .background(isHeader ? LanTheme.chip(scheme) : Color.clear)
     }
 }
 
@@ -137,6 +187,7 @@ private struct MarkdownBlock: Identifiable {
     enum Kind {
         case code(language: String, code: String)
         case lines([String])
+        case table(header: [String], rows: [[String]])
     }
 
     let id: Int
@@ -149,6 +200,8 @@ private struct MarkdownBlock: Identifiable {
         var language = ""
         var inCode = false
         var index = 0
+        let lines = raw.components(separatedBy: "\n")
+        var cursor = 0
 
         func flushLines() {
             guard !current.isEmpty else { return }
@@ -157,10 +210,16 @@ private struct MarkdownBlock: Identifiable {
             current = []
         }
 
-        for line in raw.components(separatedBy: "\n") {
-            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+        while cursor < lines.count {
+            let line = lines[cursor]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+
+            if trimmed.hasPrefix("```") {
                 if inCode {
-                    blocks.append(MarkdownBlock(id: index, kind: .code(language: language, code: codeLines.joined(separator: "\n"))))
+                    blocks.append(MarkdownBlock(
+                        id: index,
+                        kind: .code(language: language, code: codeLines.joined(separator: "\n"))
+                    ))
                     index += 1
                     codeLines = []
                     language = ""
@@ -168,24 +227,74 @@ private struct MarkdownBlock: Identifiable {
                 } else {
                     flushLines()
                     inCode = true
-                    language = String(line.trimmingCharacters(in: .whitespaces).dropFirst(3))
-                        .trimmingCharacters(in: .whitespaces)
+                    language = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
                 }
+                cursor += 1
                 continue
             }
+
             if inCode {
                 codeLines.append(line)
-            } else {
-                current.append(line)
+                cursor += 1
+                continue
             }
+
+            if isTableLine(trimmed),
+               cursor + 1 < lines.count,
+               isSeparator(lines[cursor + 1]) {
+                flushLines()
+                let header = tableCells(trimmed)
+                cursor += 2
+                var rows: [[String]] = []
+                while cursor < lines.count {
+                    let candidate = lines[cursor].trimmingCharacters(in: .whitespaces)
+                    guard isTableLine(candidate) else { break }
+                    if !isSeparator(candidate) {
+                        rows.append(tableCells(candidate))
+                    }
+                    cursor += 1
+                }
+                blocks.append(MarkdownBlock(id: index, kind: .table(header: header, rows: rows)))
+                index += 1
+                continue
+            }
+
+            current.append(line)
+            cursor += 1
         }
 
         if inCode {
-            blocks.append(MarkdownBlock(id: index, kind: .code(language: language, code: codeLines.joined(separator: "\n"))))
+            blocks.append(MarkdownBlock(
+                id: index,
+                kind: .code(language: language, code: codeLines.joined(separator: "\n"))
+            ))
             index += 1
         } else {
             flushLines()
         }
         return blocks
+    }
+
+    private static func isTableLine(_ line: String) -> Bool {
+        line.hasPrefix("|") && line.filter { $0 == "|" }.count >= 2
+    }
+
+    private static func isSeparator(_ raw: String) -> Bool {
+        let cells = tableCells(raw.trimmingCharacters(in: .whitespaces))
+        guard !cells.isEmpty else { return false }
+        return cells.allSatisfy { cell in
+            let value = cell.trimmingCharacters(in: .whitespaces)
+            guard value.contains("-") else { return false }
+            return value.allSatisfy { $0 == "-" || $0 == ":" }
+        }
+    }
+
+    private static func tableCells(_ raw: String) -> [String] {
+        var value = raw.trimmingCharacters(in: .whitespaces)
+        if value.hasPrefix("|") { value.removeFirst() }
+        if value.hasSuffix("|") { value.removeLast() }
+        return value.components(separatedBy: "|").map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
     }
 }

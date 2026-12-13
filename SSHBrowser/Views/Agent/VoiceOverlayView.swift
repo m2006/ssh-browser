@@ -77,7 +77,7 @@ struct VoiceOverlayView: View {
         HStack(spacing: 3) {
             ForEach(0..<5, id: \.self) { index in
                 Capsule()
-                    .fill(Color.accentColor.opacity(0.85))
+                    .fill(Color.primary.opacity(0.8))
                     .frame(width: 3, height: barHeight(index))
             }
         }

@@ -131,7 +131,7 @@ struct AgentPersonaSettingsView: View {
                         } label: {
                             Label("编辑", systemImage: "pencil")
                         }
-                        .tint(.blue)
+                        .tint(LanTheme.accent)
                     }
                 }
             } header: {

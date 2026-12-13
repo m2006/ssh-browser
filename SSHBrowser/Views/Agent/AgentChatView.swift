@@ -523,6 +523,7 @@ struct AgentQuickPanelView: View {
 // MARK: - 消息
 
 private struct AgentMessageRow: View {
+    @Environment(\.colorScheme) private var scheme
     let message: AgentChatMessage
 
     var body: some View {
@@ -533,7 +534,7 @@ private struct AgentMessageRow: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(message.text)
                         .font(.body)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                         .textSelection(.enabled)
 
                     if !message.attachments.isEmpty {
@@ -549,7 +550,7 @@ private struct AgentMessageRow: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .background(LanTheme.userBubble(scheme), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
 
         case .assistant:

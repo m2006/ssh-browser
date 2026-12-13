@@ -2,14 +2,14 @@ import SwiftUI
 
 enum AgentPalette {
     static let gradients: [[Color]] = [
-        [Color(red: 0.15, green: 0.42, blue: 0.95), Color(red: 0.35, green: 0.68, blue: 1.0)],
-        [Color(red: 0.06, green: 0.56, blue: 0.55), Color(red: 0.20, green: 0.80, blue: 0.68)],
-        [Color(red: 0.28, green: 0.32, blue: 0.78), Color(red: 0.52, green: 0.42, blue: 0.95)],
-        [Color(red: 0.76, green: 0.42, blue: 0.16), Color(red: 0.95, green: 0.63, blue: 0.30)],
-        [Color(red: 0.62, green: 0.22, blue: 0.52), Color(red: 0.86, green: 0.38, blue: 0.58)],
-        [Color(red: 0.16, green: 0.52, blue: 0.36), Color(red: 0.36, green: 0.74, blue: 0.50)],
-        [Color(red: 0.18, green: 0.24, blue: 0.33), Color(red: 0.40, green: 0.48, blue: 0.58)],
-        [Color(red: 0.62, green: 0.18, blue: 0.20), Color(red: 0.90, green: 0.36, blue: 0.32)]
+        [Color(red: 0.18, green: 0.18, blue: 0.20), Color(red: 0.34, green: 0.34, blue: 0.37)],
+        [Color(red: 0.27, green: 0.25, blue: 0.23), Color(red: 0.45, green: 0.42, blue: 0.38)],
+        [Color(red: 0.20, green: 0.23, blue: 0.25), Color(red: 0.36, green: 0.41, blue: 0.44)],
+        [Color(red: 0.34, green: 0.29, blue: 0.22), Color(red: 0.51, green: 0.45, blue: 0.33)],
+        [Color(red: 0.28, green: 0.22, blue: 0.27), Color(red: 0.45, green: 0.36, blue: 0.43)],
+        [Color(red: 0.22, green: 0.28, blue: 0.24), Color(red: 0.38, green: 0.46, blue: 0.40)],
+        [Color(red: 0.24, green: 0.25, blue: 0.28), Color(red: 0.40, green: 0.42, blue: 0.46)],
+        [Color(red: 0.30, green: 0.24, blue: 0.24), Color(red: 0.48, green: 0.38, blue: 0.37)]
     ]
 
     static func gradient(_ index: Int) -> LinearGradient {

@@ -398,10 +398,10 @@ private struct FastDownloadRow: View {
 
             if job.totalBytes > 0 {
                 ProgressView(value: job.progress)
-                    .tint(Color.accentColor)
+                    .tint(LanTheme.accent)
             } else {
                 ProgressView()
-                    .tint(Color.accentColor)
+                    .tint(LanTheme.accent)
             }
 
             HStack(spacing: 10) {
@@ -1155,7 +1155,7 @@ struct SearchEngineSettingsView: View {
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: prefs.selectedSearchEngineID == engine.id ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(prefs.selectedSearchEngineID == engine.id ? Color.accentColor : Color.secondary)
+                                    .foregroundStyle(prefs.selectedSearchEngineID == engine.id ? LanTheme.accent : Color.secondary)
                                 SearchEngineLogoView(engine: engine, favicons: favicons, size: 28)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(engine.title).foregroundStyle(.primary)
