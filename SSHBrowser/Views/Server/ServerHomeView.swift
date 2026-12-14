@@ -263,7 +263,17 @@ struct ServerHomeView: View {
                 ServerFilesView()
             }
             SettingsRowDivider()
-            SettingsInfoRow(icon: "shippingbox", title: "Docker / 服务 / 日志", value: "即将支持")
+            SettingsNavRow("gearshape.2", "服务") {
+                ServerServicesView()
+            }
+            SettingsRowDivider()
+            SettingsNavRow("shippingbox", "Docker") {
+                ServerDockerView()
+            }
+            SettingsRowDivider()
+            SettingsNavRow("doc.text", "日志") {
+                ServerLogsView()
+            }
         }
     }
 
