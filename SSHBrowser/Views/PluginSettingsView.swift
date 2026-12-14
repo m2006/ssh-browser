@@ -76,6 +76,7 @@ struct PluginSettingsView: View {
             }
         }
         .lanFormBackground()
+        .toggleStyle(SwitchToggleStyle(tint: LanTheme.toggleOn))
         .navigationTitle("插件")
         .navigationBarTitleDisplayMode(.inline)
         .fileImporter(isPresented: $showImporter, allowedContentTypes: importTypes, allowsMultipleSelection: false) { result in

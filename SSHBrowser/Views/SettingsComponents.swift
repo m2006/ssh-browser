@@ -100,6 +100,7 @@ struct SettingsToggleRow: View {
             Spacer(minLength: 6)
             Toggle("", isOn: $isOn)
                 .labelsHidden()
+                .toggleStyle(SwitchToggleStyle(tint: LanTheme.toggleOn))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -181,6 +182,7 @@ struct ClearBrowsingDataSettingsView: View {
             }
         }
         .lanFormBackground()
+        .toggleStyle(SwitchToggleStyle(tint: LanTheme.toggleOn))
         .navigationTitle("清除浏览数据")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("清除所选浏览数据？", isPresented: $confirm, titleVisibility: .visible) {

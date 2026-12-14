@@ -442,21 +442,14 @@ final class RouteCenter: ObservableObject {
     private func startHealthMonitor() {
         healthTask?.cancel()
         healthTask = Task { [weak self] in
-            var tick = 0
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 8_000_000_000)
                 guard !Task.isCancelled, let self else { return }
                 guard self.socksPort != nil else { continue }
+                // 只用 NIO 的通道状态判断。不要在浏览网页时额外 exec `true`：
+                // 页面并发高时 channel 创建可能超时，会把正常连接误判成掉线。
                 if !self.tunnel.isAlive {
                     self.handleTunnelDrop()
-                    continue
-                }
-                tick += 1
-                if tick % 3 == 0 {
-                    let alive = await self.tunnel.probeAlive()
-                    if !alive, self.socksPort != nil {
-                        self.handleTunnelDrop()
-                    }
                 }
             }
         }
@@ -683,9 +676,6 @@ final class SSHTunnel: @unchecked Sendable {
     /// 每次连接 / 断开都会 +1。旧连接的回调靠它识别并忽略。
     private var generation = 0
     private var onUnexpectedDisconnect: (@Sendable () -> Void)?
-    /// 连续打开目标通道超时的次数；多次超时通常说明 SSH 连接已经假死。
-    private var recentTimeouts = 0
-    private var lastTimeoutAt = Date.distantPast
 
     /// 注册「非用户主动断开」的回调，用于清理本地端口并触发自动重连。
     func setOnUnexpectedDisconnect(_ handler: (@Sendable () -> Void)?) {
@@ -909,37 +899,15 @@ final class SSHTunnel: @unchecked Sendable {
                 }
                 return channel
             }
-            resetTimeoutCount()
             // 通道真的建立了才回 SOCKS 成功，避免浏览器先开始 TLS 再收到失败。
             try await SOCKS5.succeed(connection)
             pipe.startReading(channel: channel)
         } catch is TunnelTimeout {
-            reportTunnelTimeout()
+            // 单个目标地址超时只影响这一条连接，不再据此断开整条 SSH 隧道。
             throw TunnelTimeout()
         }
     }
 
-    private func reportTunnelTimeout() {
-        lock.lock()
-        let now = Date()
-        if now.timeIntervalSince(lastTimeoutAt) < 120 {
-            recentTimeouts += 1
-        } else {
-            recentTimeouts = 1
-        }
-        lastTimeoutAt = now
-        let shouldDrop = recentTimeouts >= 3
-        if shouldDrop { recentTimeouts = 0 }
-        let handler = shouldDrop ? onUnexpectedDisconnect : nil
-        lock.unlock()
-        handler?()
-    }
-
-    private func resetTimeoutCount() {
-        lock.lock()
-        recentTimeouts = 0
-        lock.unlock()
-    }
 }
 
 /// 给不支持取消的 `await` 加一个硬超时。

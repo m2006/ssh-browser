@@ -5,6 +5,8 @@ enum LanTheme {
     /// 不用系统蓝：用主文字色做单色强调，避免「AI 蓝」。
     static let accent = Color.primary
     static let danger = Color.red
+    /// 开关打开时的颜色：柔和绿色，不再用纯白或系统蓝。
+    static let toggleOn = Color(red: 0.30, green: 0.74, blue: 0.52)
 
     static func backgroundColors(_ scheme: ColorScheme) -> [Color] {
         if scheme == .dark {

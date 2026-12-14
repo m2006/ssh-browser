@@ -167,6 +167,7 @@ struct BookmarksSheet: View {
                 }
             }
             .lanFormBackground()
+        .toggleStyle(SwitchToggleStyle(tint: LanTheme.toggleOn))
             .navigationTitle("书签")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -228,6 +229,7 @@ struct HistorySheet: View {
                 }
             }
             .lanFormBackground()
+        .toggleStyle(SwitchToggleStyle(tint: LanTheme.toggleOn))
             .navigationTitle("历史记录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -329,6 +331,7 @@ struct DownloadsSheet: View {
                 }
             }
             .lanFormBackground()
+        .toggleStyle(SwitchToggleStyle(tint: LanTheme.toggleOn))
             .navigationTitle("下载")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -754,6 +757,7 @@ struct SecuritySettingsView: View {
             }
         }
         .lanFormBackground()
+        .toggleStyle(SwitchToggleStyle(tint: LanTheme.toggleOn))
         .navigationTitle("连接安全")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("清除主机指纹？", isPresented: $confirmForget, titleVisibility: .visible) {
@@ -815,6 +819,7 @@ struct BlockingSettingsView: View {
             }
         }
         .lanFormBackground()
+        .toggleStyle(SwitchToggleStyle(tint: LanTheme.toggleOn))
         .navigationTitle("广告与追踪拦截")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -964,6 +969,7 @@ struct ProxySettingsView: View {
             }
         }
         .lanFormBackground()
+        .toggleStyle(SwitchToggleStyle(tint: LanTheme.toggleOn))
         .navigationTitle("服务器与线路")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -1072,6 +1078,7 @@ struct StartPageSettingsView: View {
             }
         }
         .lanFormBackground()
+        .toggleStyle(SwitchToggleStyle(tint: LanTheme.toggleOn))
         .navigationTitle("新标签页主题")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: photoItem) { _, item in
@@ -1215,6 +1222,7 @@ struct SearchEngineSettingsView: View {
             }
         }
         .lanFormBackground()
+        .toggleStyle(SwitchToggleStyle(tint: LanTheme.toggleOn))
         .navigationTitle("搜索引擎")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { model.ensureStartPageLogos() }
@@ -1350,6 +1358,7 @@ struct AgentSettingsView: View {
             }
         }
         .lanFormBackground()
+        .toggleStyle(SwitchToggleStyle(tint: LanTheme.toggleOn))
         .navigationTitle("智能体")
         .navigationBarTitleDisplayMode(.inline)
     }

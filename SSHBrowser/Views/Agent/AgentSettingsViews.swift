@@ -72,6 +72,7 @@ struct AgentSettingsHubView: View {
             }
         }
         .lanFormBackground()
+        .toggleStyle(SwitchToggleStyle(tint: LanTheme.toggleOn))
         .navigationTitle("智能体")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -153,6 +154,7 @@ struct AgentPersonaSettingsView: View {
             }
         }
         .lanFormBackground()
+        .toggleStyle(SwitchToggleStyle(tint: LanTheme.toggleOn))
         .navigationTitle("人格")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $editing) { profile in
@@ -267,6 +269,7 @@ private struct AgentProfileEditorView: View {
                 }
             }
             .lanFormBackground()
+        .toggleStyle(SwitchToggleStyle(tint: LanTheme.toggleOn))
             .navigationTitle(draft.name.isEmpty ? "编辑人格" : draft.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -363,6 +366,7 @@ struct AgentMemorySettingsView: View {
             }
         }
         .lanFormBackground()
+        .toggleStyle(SwitchToggleStyle(tint: LanTheme.toggleOn))
         .navigationTitle("记忆")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -435,6 +439,7 @@ private struct AgentMemoryEditorView: View {
                 }
             }
             .lanFormBackground()
+        .toggleStyle(SwitchToggleStyle(tint: LanTheme.toggleOn))
             .navigationTitle(original == nil ? "添加记忆" : "编辑记忆")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
