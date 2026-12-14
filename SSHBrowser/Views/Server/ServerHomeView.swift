@@ -47,6 +47,25 @@ struct ServerHomeView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("完成") { dismiss() }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { await refreshSnapshot() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .disabled(loading || routes.socksPort == nil)
+                }
+            }
+            .refreshable {
+                await refreshSnapshot()
+            }
+            .task {
+                await refreshSnapshot()
+            }
+            .onChange(of: routes.socksPort) { _, port in
+                if port != nil {
+                    Task { await refreshSnapshot() }
+                }
             }
         }
     }
