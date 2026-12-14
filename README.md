@@ -13,7 +13,7 @@
 
 - 显示名：澜览
 - Bundle ID：`app.lan.sshbrowser`
-- 版本：1.8.1（build 27）
+- 版本：1.8.2（build 28）
 - 最低系统：iOS 17.0
 - 构建：Xcode 26.x，GitHub Actions 产出未签名 IPA
 

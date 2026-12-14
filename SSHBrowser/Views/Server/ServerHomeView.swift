@@ -255,9 +255,13 @@ struct ServerHomeView: View {
         SettingsGroup("服务器运维") {
             SettingsInfoRow(icon: "gauge.with.dots.needle.33percent", title: "概览", value: "已接入")
             SettingsRowDivider()
-            SettingsInfoRow(icon: "terminal", title: "终端", value: "即将支持")
+            SettingsNavRow("terminal", "终端") {
+                ServerConsoleView()
+            }
             SettingsRowDivider()
-            SettingsInfoRow(icon: "folder", title: "文件", value: "即将支持")
+            SettingsNavRow("folder", "文件") {
+                ServerFilesView()
+            }
             SettingsRowDivider()
             SettingsInfoRow(icon: "shippingbox", title: "Docker / 服务 / 日志", value: "即将支持")
         }
