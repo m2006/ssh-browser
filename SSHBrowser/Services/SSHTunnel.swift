@@ -176,7 +176,7 @@ final class RouteCenter: ObservableObject {
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let key: String
             if path.status == .satisfied {
-                key = path.availableInterfaces.map { "\($0.type.rawValue)" }.sorted().joined(separator: ",")
+                key = path.availableInterfaces.map { "\($0.type)" }.sorted().joined(separator: ",")
             } else {
                 key = "offline"
             }
