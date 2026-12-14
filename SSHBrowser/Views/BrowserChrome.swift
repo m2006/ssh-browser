@@ -632,6 +632,7 @@ struct BrowserChrome: View {
                         Task { await model.routes.retryNow() }
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(LanTheme.controlTint)
                 }
                 Button("线路设置") {
                     model.showRouteSettings = true
@@ -660,6 +661,7 @@ struct BrowserChrome: View {
                     model.issue(.reload)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(LanTheme.controlTint)
                 Button("线路设置") {
                     model.showRouteSettings = true
                 }

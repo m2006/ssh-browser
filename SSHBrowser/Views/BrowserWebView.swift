@@ -1000,10 +1000,10 @@ private func webFailure(_ error: Error, proxyExpected: Bool, proxyApplied: Bool)
                 : "找不到这个网站，检查网址是否正确。"
         case .cannotConnectToHost:
             return proxyApplied
-                ? "连不上目标网站。SSH 服务器到它之间的网络可能不通，或线路刚刚断开。"
+                ? "连不上目标网站。SSH 服务器到它的网络可能不通，或网站拒绝了服务器 IP。"
                 : "连不上这个网站，检查网址或当前网络。"
         case .networkConnectionLost:
-            return "连接中途断了。代理线路可能正在重连，稍等后点重新打开。"
+            return "连接中途断了。线路可能正在重连，稍等后点重新打开。"
         case .secureConnectionFailed:
             return "HTTPS 握手失败。可能是线路不稳定，或网站证书有问题。"
         case .notConnectedToInternet:

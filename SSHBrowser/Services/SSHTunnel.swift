@@ -127,6 +127,8 @@ final class RouteCenter: ObservableObject {
     private var healthTask: Task<Void, Never>?
     /// 每次连接 / 断开都会 +1，旧连接的结果直接丢弃，避免「断开后又被连上」。
     private var connectGeneration = 0
+    private let pathMonitor = NWPathMonitor()
+    private var lastPathKey: String?
 
     init(gate: RouteGate = RouteGate()) {
         self.gate = gate
@@ -167,6 +169,44 @@ final class RouteCenter: ObservableObject {
                 self.handleTunnelDrop()
             }
         }
+        startPathMonitor()
+    }
+
+    private func startPathMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let key: String
+            if path.status == .satisfied {
+                key = path.availableInterfaces.map { "\($0.type.rawValue)" }.sorted().joined(separator: ",")
+            } else {
+                key = "offline"
+            }
+            let satisfied = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                self?.handlePathChange(key: key, satisfied: satisfied)
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "lan.route.path"))
+    }
+
+    private func handlePathChange(key: String, satisfied: Bool) {
+        guard let previous = lastPathKey else {
+            lastPathKey = key
+            return
+        }
+        guard previous != key else { return }
+        lastPathKey = key
+        guard satisfied, modeWantsSSH, hadConnection, !isConnecting, !suppressAutoConnect else { return }
+
+        // 切 Wi-Fi / 蜂窝或断网恢复：旧 TCP 很可能已经失效，主动重建一次。
+        cancelReconnect()
+        reconnectAttempt = 0
+        if socksPort != nil {
+            tunnel.stop()
+            socksPort = nil
+        }
+        status = "网络已切换，正在重新连接…"
+        apply()
+        Task { await connect(automatic: true) }
     }
 
     var modeSummary: String { mode.title }
@@ -289,9 +329,16 @@ final class RouteCenter: ObservableObject {
         await connect(automatic: true)
     }
 
-    /// 从后台回到前台：之前连过、但连接已掉时，自动恢复一次。
+    /// 从后台回到前台：之前连过、但连接已掉时自动恢复；端口还在但可能假死时探测一次。
     func resumeIfNeeded() async {
-        guard modeWantsSSH, hadConnection, socksPort == nil, !isConnecting, !suppressAutoConnect else {
+        guard modeWantsSSH, hadConnection, !isConnecting, !suppressAutoConnect else {
+            return
+        }
+        if socksPort != nil {
+            let alive = await tunnel.probeAlive()
+            if !alive, socksPort != nil {
+                handleTunnelDrop()
+            }
             return
         }
         reconnectAttempt = 0
@@ -410,13 +457,12 @@ final class RouteCenter: ObservableObject {
     private func scheduleReconnectIfNeeded() {
         reconnectTask?.cancel()
         guard autoReconnect, modeWantsSSH, !suppressAutoConnect else { return }
-        guard reconnectAttempt < 6 else {
-            status = "自动重连失败，请检查线路设置后手动连接"
-            return
-        }
-        let delays: [Double] = [1, 2, 4, 8, 15, 30]
+        let delays: [Double] = [1, 2, 4, 8, 15, 30, 60]
         let delay = delays[min(reconnectAttempt, delays.count - 1)]
         reconnectAttempt += 1
+        if reconnectAttempt > 2 {
+            status = "连接已断开，正在重试（第 \(reconnectAttempt) 次）…"
+        }
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled, let self else { return }

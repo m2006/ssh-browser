@@ -7,6 +7,7 @@ enum LanTheme {
     static let danger = Color.red
     /// 开关打开时的颜色：柔和绿色，不再用纯白或系统蓝。
     static let toggleOn = Color(red: 0.30, green: 0.74, blue: 0.52)
+    static let controlTint = toggleOn
 
     static func backgroundColors(_ scheme: ColorScheme) -> [Color] {
         if scheme == .dark {

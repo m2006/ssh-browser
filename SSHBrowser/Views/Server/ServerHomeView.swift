@@ -122,6 +122,7 @@ struct ServerHomeView: View {
                         Label("连接", systemImage: "bolt.fill")
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(LanTheme.controlTint)
                 }
 
                 Button {
