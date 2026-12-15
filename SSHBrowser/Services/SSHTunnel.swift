@@ -463,9 +463,8 @@ final class RouteCenter: ObservableObject {
             throw SSHTunnelError.message("服务器没有连接。先到「服务器」里连上 SSH。")
         }
         // 包一层，让非 0 退出码也把输出和退出码带回来，而不是只剩一个错误。
-        let wrapped = "{ " + command + #"
-} 2>&1; printf '\n__LAN_EXIT:%s\n' "$?""#
-} 2>&1; printf '\n__LAN_EXIT:%s\n' "$?""#
+        let nl = String(UnicodeScalar(10))
+        let wrapped = "{ " + command + nl + "} 2>&1; printf '\n__LAN_EXIT:%s\n' \"$?\""
         let raw = try await tunnel.runServerCommand(wrapped, timeout: timeout, maxBytes: maxBytes)
         return raw
     }
