@@ -984,6 +984,7 @@ final class SSHTunnel: @unchecked Sendable {
             return String(decoding: buffer.readableBytesView, as: UTF8.self)
         } catch is TunnelTimeout {
             throw SSHTunnelError.message("服务器响应超时（\(Int(timeout)) 秒）。命令可能仍在服务器上运行。")
+        }
     }
 
     private func openTunnel(target: (String, Int), connection: NWConnection, ssh: SSHClient) async throws {
