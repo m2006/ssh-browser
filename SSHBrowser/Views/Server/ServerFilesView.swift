@@ -1,15 +1,18 @@
 import SwiftUI
 
+/// 1.9.0：文件可以浏览、打开编辑、保存、新建和删除。删除前确认。
 struct ServerFilesView: View {
-    @EnvironmentObject private var model: BrowserModel
     @EnvironmentObject private var routes: RouteCenter
-    @Environment(\.colorScheme) private var scheme
     @State private var path = "/"
     @State private var entries: [String] = []
-    @State private var preview = ""
-    @State private var previewName = ""
     @State private var loading = false
     @State private var error: String?
+    @State private var notice: String?
+    @State private var editing: ServerFileEditTarget?
+    @State private var pendingDelete: String?
+    @State private var showNewFile = false
+    @State private var showNewFolder = false
+    @State private var newName = ""
 
     var body: some View {
         List {
@@ -19,32 +22,18 @@ struct ServerFilesView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.system(size: 13, design: .monospaced))
+                        .onSubmit { Task { await loadDirectory() } }
                     Button("打开") {
                         Task { await loadDirectory() }
                     }
                     .disabled(loading)
-                }
-                if !previewName.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(previewName)
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                            Spacer()
-                            Button("关闭") {
-                                preview = ""
-                                previewName = ""
-                            }
-                            .font(.caption)
-                        }
-                        ScrollView {
-                            Text(preview)
-                                .font(.system(size: 12, design: .monospaced))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .frame(maxHeight: 220)
+                    Button {
+                        path = parent(path)
+                        Task { await loadDirectory() }
+                    } label: {
+                        Image(systemName: "arrow.up")
                     }
+                    .disabled(loading || path == "/")
                 }
             }
 
@@ -53,6 +42,13 @@ struct ServerFilesView: View {
                     Text(error)
                         .font(.footnote)
                         .foregroundStyle(.orange)
+                }
+            }
+            if let notice {
+                Section {
+                    Text(notice)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -69,10 +65,10 @@ struct ServerFilesView: View {
                         Button {
                             let name = String(entry.dropLast(isDirectory ? 1 : 0))
                             if isDirectory {
-                                path = join(path, name)
+                                path = ServerFiles.join(path, name)
                                 Task { await loadDirectory() }
                             } else {
-                                Task { await readFile(join(path, name)) }
+                                editing = ServerFileEditTarget(path: ServerFiles.join(path, name), isNew: false)
                             }
                         } label: {
                             HStack(spacing: 10) {
@@ -92,6 +88,22 @@ struct ServerFilesView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                let name = String(entry.dropLast(isDirectory ? 1 : 0))
+                                pendingDelete = ServerFiles.join(path, name)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                let name = String(entry.dropLast(isDirectory ? 1 : 0))
+                                pendingDelete = ServerFiles.join(path, name)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
                     }
                 }
             }
@@ -99,12 +111,86 @@ struct ServerFilesView: View {
         .lanFormBackground()
         .navigationTitle("文件")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            await loadDirectory()
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        newName = ""
+                        showNewFile = true
+                    } label: {
+                        Label("新建文件", systemImage: "doc.badge.plus")
+                    }
+                    Button {
+                        newName = ""
+                        showNewFolder = true
+                    } label: {
+                        Label("新建文件夹", systemImage: "folder.badge.plus")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .disabled(routes.socksPort == nil)
+            }
         }
-        .refreshable {
-            await loadDirectory()
+        .task { await loadDirectory() }
+        .refreshable { await loadDirectory() }
+        .sheet(item: $editing) { target in
+            ServerFileEditorView(target: target) {
+                Task { await loadDirectory() }
+            }
+            .environmentObject(routes)
         }
+        .alert("删除？", isPresented: Binding(
+            get: { pendingDelete != nil },
+            set: { if !$0 { pendingDelete = nil } }
+        )) {
+            Button("取消", role: .cancel) { pendingDelete = nil }
+            Button("删除", role: .destructive) {
+                guard let target = pendingDelete else { return }
+                pendingDelete = nil
+                Task { await delete(target) }
+            }
+        } message: {
+            Text("将删除 \(pendingDelete ?? "")。目录只能在为空时删除。此操作不能撤销。")
+        }
+        .alert("新建文件", isPresented: $showNewFile) {
+            TextField("文件名", text: $newName)
+                .textInputAutocapitalization(.never)
+            Button("取消", role: .cancel) {}
+            Button("创建") {
+                let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard validName(name) else {
+                    error = "文件名不能为空，也不能包含 /。"
+                    return
+                }
+                editing = ServerFileEditTarget(path: ServerFiles.join(path, name), isNew: true)
+            }
+        }
+        .alert("新建文件夹", isPresented: $showNewFolder) {
+            TextField("文件夹名", text: $newName)
+                .textInputAutocapitalization(.never)
+            Button("取消", role: .cancel) {}
+            Button("创建") {
+                let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard validName(name) else {
+                    error = "文件夹名不能为空，也不能包含 /。"
+                    return
+                }
+                Task { await createFolder(ServerFiles.join(path, name)) }
+            }
+        }
+    }
+
+    private func validName(_ name: String) -> Bool {
+        !name.isEmpty && !name.contains("/") && name != "." && name != ".."
+    }
+
+    private func parent(_ p: String) -> String {
+        var trimmed = p
+        while trimmed.count > 1, trimmed.hasSuffix("/") { trimmed.removeLast() }
+        guard let idx = trimmed.lastIndex(of: "/") else { return "/" }
+        let up = String(trimmed[..<idx])
+        return up.isEmpty ? "/" : up
     }
 
     private func loadDirectory() async {
@@ -115,35 +201,171 @@ struct ServerFilesView: View {
         loading = true
         error = nil
         defer { loading = false }
-        let command = "ls -1Ap --color=never " + ServerReadOnlyGuard.quote(path)
+        let command = "ls -1Ap --color=never " + ServerShell.quote(path)
         do {
-            let output = try await routes.runReadOnlyCommand(command)
+            let raw = try await routes.runServerCommand(command)
+            let (output, code) = ServerShell.splitExit(raw)
+            if code != 0 {
+                error = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                entries = []
+                return
+            }
             entries = output
                 .components(separatedBy: "\n")
                 .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
+                .filter { !$0.isEmpty && $0 != "./" && $0 != "../" }
         } catch {
             self.error = error.localizedDescription
             entries = []
         }
     }
 
-    private func readFile(_ file: String) async {
-        guard routes.socksPort != nil else { return }
-        error = nil
+    private func delete(_ target: String) async {
         do {
-            let output = try await routes.runReadOnlyCommand(
-                "head -c 200000 -- " + ServerReadOnlyGuard.quote(file)
-            )
-            preview = output
-            previewName = file
+            try await ServerFiles.delete(target, routes: routes)
+            notice = "已删除 \(target)"
+            await loadDirectory()
         } catch {
             self.error = error.localizedDescription
         }
     }
 
-    private func join(_ base: String, _ name: String) -> String {
-        if base == "/" { return "/" + name }
-        return base.hasSuffix("/") ? base + name : base + "/" + name
+    private func createFolder(_ target: String) async {
+        do {
+            try await ServerFiles.makeDirectory(target, routes: routes)
+            notice = "已新建 \(target)"
+            await loadDirectory()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+struct ServerFileEditTarget: Identifiable {
+    let path: String
+    let isNew: Bool
+    var id: String { path + (isNew ? "#new" : "") }
+}
+
+struct ServerFileEditorView: View {
+    @EnvironmentObject private var routes: RouteCenter
+    @Environment(\.dismiss) private var dismiss
+    let target: ServerFileEditTarget
+    var onSaved: () -> Void
+
+    @State private var text = ""
+    @State private var original = ""
+    @State private var loading = true
+    @State private var saving = false
+    @State private var readOnly = false
+    @State private var error: String?
+    @State private var confirmOverwrite = false
+    @State private var confirmDiscard = false
+    @State private var existsAlready = false
+
+    private var changed: Bool { text != original }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if let error {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                }
+                if readOnly {
+                    Text("文件超过 \(ServerFiles.maxEditBytes / 1024) KB，只显示开头部分，不能在这里保存。")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .padding(8)
+                }
+                if loading {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    TextEditor(text: $text)
+                        .font(.system(size: 13, design: .monospaced))
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .disabled(readOnly)
+                        .padding(.horizontal, 6)
+                }
+            }
+            .navigationTitle((target.path as NSString).lastPathComponent)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("关闭") {
+                        if changed { confirmDiscard = true } else { dismiss() }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        if target.isNew && !existsAlready {
+                            Task { await save() }
+                        } else {
+                            confirmOverwrite = true
+                        }
+                    } label: {
+                        if saving { ProgressView() } else { Text("保存").fontWeight(.semibold) }
+                    }
+                    .disabled(loading || saving || readOnly || (!changed && !target.isNew))
+                }
+            }
+            .task { await load() }
+            .interactiveDismissDisabled(changed)
+            .alert("覆盖原文件？", isPresented: $confirmOverwrite) {
+                Button("取消", role: .cancel) {}
+                Button("覆盖保存", role: .destructive) { Task { await save() } }
+            } message: {
+                Text("保存会覆盖 \(target.path) 的现有内容。")
+            }
+            .alert("放弃修改？", isPresented: $confirmDiscard) {
+                Button("继续编辑", role: .cancel) {}
+                Button("放弃", role: .destructive) { dismiss() }
+            }
+        }
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        guard routes.socksPort != nil else {
+            error = "服务器没有连接。"
+            readOnly = true
+            return
+        }
+        do {
+            existsAlready = try await ServerFiles.exists(target.path, routes: routes)
+            if target.isNew && !existsAlready {
+                text = ""
+                original = ""
+                return
+            }
+            let result = try await ServerFiles.read(target.path, routes: routes)
+            text = result.text
+            original = result.text
+            readOnly = result.truncated
+        } catch {
+            self.error = error.localizedDescription
+            readOnly = true
+        }
+    }
+
+    private func save() async {
+        saving = true
+        defer { saving = false }
+        do {
+            try await ServerFiles.write(target.path, text: text, routes: routes)
+            original = text
+            existsAlready = true
+            error = nil
+            onSaved()
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }

@@ -740,7 +740,149 @@ struct BrowserWebView: UIViewRepresentable {
             emit(.phase(.failed("网页进程停了。点重新打开再试一次。")))
         }
 
+        // MARK: - 新窗口（target=_blank / window.open）
+
+        /// window.open("") 之后再改 location 的弹窗：先留一个隐藏的 WKWebView 接住第一次导航。
+        private var popupRelays: [WKWebView] = []
+
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            let url = navigationAction.request.url
+            let scheme = url?.scheme?.lowercased() ?? ""
+            if let url, scheme == "http" || scheme == "https" {
+                openPopupOnce(url)
+                return nil
+            }
+            // about:blank 或空地址：用同一个配置建一个不显示的网页，等它跳到真实地址再开新标签。
+            let relay = WKWebView(frame: .zero, configuration: configuration)
+            relay.navigationDelegate = self
+            relay.uiDelegate = self
+            popupRelays.append(relay)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self, weak relay] in
+                guard let self, let relay else { return }
+                self.popupRelays.removeAll { $0 === relay }
+            }
+            return relay
+        }
+
+        func webViewDidClose(_ webView: WKWebView) {
+            popupRelays.removeAll { $0 === webView }
+        }
+
+        private var lastPopupURL: String?
+        private var lastPopupAt = Date.distantPast
+
+        /// 同一次点击可能同时触发 createWebViewWith 和目标框架为空的导航，1 秒内同一地址只开一次。
+        private func openPopupOnce(_ url: URL) {
+            let now = Date()
+            if lastPopupURL == url.absoluteString, now.timeIntervalSince(lastPopupAt) < 1 {
+                return
+            }
+            lastPopupURL = url.absoluteString
+            lastPopupAt = now
+            emit(.openURL(url, newTab: true))
+        }
+
+        private func isPopupRelay(_ webView: WKWebView) -> Bool {
+            popupRelays.contains { $0 === webView }
+        }
+
+        // MARK: - 网页弹窗 alert / confirm / prompt
+
+        private func presenter(for webView: WKWebView) -> UIViewController? {
+            var top = webView.window?.rootViewController
+            if top == nil {
+                top = UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .flatMap { $0.windows }
+                    .first { $0.isKeyWindow }?.rootViewController
+            }
+            while let presented = top?.presentedViewController, !presented.isBeingDismissed {
+                top = presented
+            }
+            return top
+        }
+
+        private func dialogTitle(for frame: WKFrameInfo) -> String {
+            let host = frame.securityOrigin.host
+            return host.isEmpty ? "网页提示" : host
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            runJavaScriptAlertPanelWithMessage message: String,
+            initiatedByFrame frame: WKFrameInfo,
+            completionHandler: @escaping () -> Void
+        ) {
+            guard let presenter = presenter(for: webView) else {
+                completionHandler()
+                return
+            }
+            let alert = UIAlertController(title: dialogTitle(for: frame), message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "好", style: .default) { _ in completionHandler() })
+            presenter.present(alert, animated: true)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            runJavaScriptConfirmPanelWithMessage message: String,
+            initiatedByFrame frame: WKFrameInfo,
+            completionHandler: @escaping (Bool) -> Void
+        ) {
+            guard let presenter = presenter(for: webView) else {
+                completionHandler(false)
+                return
+            }
+            let alert = UIAlertController(title: dialogTitle(for: frame), message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(false) })
+            alert.addAction(UIAlertAction(title: "好", style: .default) { _ in completionHandler(true) })
+            presenter.present(alert, animated: true)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            runJavaScriptTextInputPanelWithPrompt prompt: String,
+            defaultText: String?,
+            initiatedByFrame frame: WKFrameInfo,
+            completionHandler: @escaping (String?) -> Void
+        ) {
+            guard let presenter = presenter(for: webView) else {
+                completionHandler(nil)
+                return
+            }
+            let alert = UIAlertController(title: dialogTitle(for: frame), message: prompt, preferredStyle: .alert)
+            alert.addTextField { field in field.text = defaultText }
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(nil) })
+            alert.addAction(UIAlertAction(title: "好", style: .default) { [weak alert] _ in
+                completionHandler(alert?.textFields?.first?.text ?? "")
+            })
+            presenter.present(alert, animated: true)
+        }
+
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if isPopupRelay(webView) {
+                let url = navigationAction.request.url
+                let scheme = url?.scheme?.lowercased() ?? ""
+                if let url, scheme == "http" || scheme == "https" {
+                    popupRelays.removeAll { $0 === webView }
+                    openPopupOnce(url)
+                }
+                decisionHandler(.cancel)
+                return
+            }
+            // 有些 target=_blank 导航不会走 createWebViewWith，目标框架为空时按新标签打开。
+            if navigationAction.targetFrame == nil,
+               let url = navigationAction.request.url,
+               let scheme = url.scheme?.lowercased(),
+               scheme == "http" || scheme == "https" {
+                decisionHandler(.cancel)
+                openPopupOnce(url)
+                return
+            }
             if httpsUpgrade,
                !navigationAction.shouldPerformDownload,
                navigationAction.targetFrame?.isMainFrame ?? true,

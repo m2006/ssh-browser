@@ -34,6 +34,12 @@ enum PluginRunAt: String, Codable {
 struct PluginAsset: Codable, Equatable {
     var relativePath: String
     var kind: String
+    /// 扩展包里这一组 content_scripts 自己的匹配规则。nil 表示沿用插件级规则（旧数据、用户脚本）。
+    var matches: [String]? = nil
+    var excludes: [String]? = nil
+    var runAt: PluginRunAt? = nil
+    /// 这一组是否只注入主框架。nil 表示沿用旧行为（所有框架）。
+    var mainFrameOnly: Bool? = nil
 }
 
 struct InstalledPlugin: Identifiable, Codable, Equatable {
@@ -125,15 +131,21 @@ final class PluginStore: ObservableObject {
         for plugin in plugins where plugin.enabled {
             let dir = pluginDirectory(for: plugin.id)
             for asset in plugin.assets {
-                let file = dir.appendingPathComponent(asset.relativePath)
+                // 已经保存的旧数据也再检查一次路径，避免读到插件目录以外。
+                guard let file = Self.containedFile(dir: dir, relative: asset.relativePath) else { continue }
                 guard let data = try? Data(contentsOf: file),
                       let text = String(data: data, encoding: .utf8) else { continue }
+                // 每组 content_scripts 按自己的 matches / exclude_matches / run_at 判断。
+                let matches = asset.matches ?? plugin.matches
+                let excludes = asset.excludes ?? plugin.excludes
+                let runAt = asset.runAt ?? plugin.runAt
+                let mainOnly = asset.mainFrameOnly ?? false
                 if asset.kind == "js" {
-                    let wrapped = Self.wrapJS(text, matches: plugin.matches, excludes: plugin.excludes)
-                    controller.addUserScript(WKUserScript(source: wrapped, injectionTime: plugin.runAt.wkInjection, forMainFrameOnly: false))
+                    let wrapped = Self.wrapJS(text, matches: matches, excludes: excludes)
+                    controller.addUserScript(WKUserScript(source: wrapped, injectionTime: runAt.wkInjection, forMainFrameOnly: mainOnly))
                 } else if asset.kind == "css" {
-                    let wrapped = Self.wrapCSS(text, matches: plugin.matches, excludes: plugin.excludes)
-                    controller.addUserScript(WKUserScript(source: wrapped, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+                    let wrapped = Self.wrapCSS(text, matches: matches, excludes: excludes)
+                    controller.addUserScript(WKUserScript(source: wrapped, injectionTime: .atDocumentStart, forMainFrameOnly: mainOnly))
                 }
             }
             if plugin.kind == .contentRuleList,
@@ -307,30 +319,53 @@ final class PluginStore: ObservableObject {
             notes.insert("这个扩展没有 content_scripts，安装后不会对网页注入任何脚本。", at: 0)
         }
         let base = manifestURL.deletingLastPathComponent()
+        var rejectedPaths = 0
         for (idx, entry) in contentScripts.enumerated() {
             let entryMatches = (entry["matches"] as? [String]) ?? []
             let entryExclude = (entry["exclude_matches"] as? [String]) ?? []
             matches.append(contentsOf: entryMatches)
             excludes.append(contentsOf: entryExclude)
+            var entryRunAt: PluginRunAt = .documentIdle
             if let raw = entry["run_at"] as? String {
-                if raw.contains("start") { runAt = .documentStart }
-                else if raw.contains("idle") { runAt = .documentIdle }
-                else { runAt = .documentEnd }
+                if raw.contains("start") { entryRunAt = .documentStart }
+                else if raw.contains("end") { entryRunAt = .documentEnd }
+                else { entryRunAt = .documentIdle }
             }
+            runAt = entryRunAt
+            let allFrames = (entry["all_frames"] as? Bool) ?? false
+            // 没有 matches 的一组按 Chrome 规则不注入任何网站，不要当成匹配全部。
+            let groupMatches = entryMatches.isEmpty ? ["lan-nomatch:"] : entryMatches
             for jsName in (entry["js"] as? [String]) ?? [] {
-                let src = resolveExtensionFile(base: base, relative: jsName)
-                guard let src, let fileData = try? Data(contentsOf: src) else { continue }
+                guard let src = resolveExtensionFile(base: base, relative: jsName, pluginRoot: dir) else {
+                    rejectedPaths += 1
+                    continue
+                }
+                guard let fileData = try? Data(contentsOf: src) else { continue }
                 let rel = "content_\(idx)_\(assets.count).js"
                 try fileData.write(to: dir.appendingPathComponent(rel))
-                assets.append(PluginAsset(relativePath: rel, kind: "js"))
+                assets.append(PluginAsset(
+                    relativePath: rel, kind: "js",
+                    matches: groupMatches, excludes: entryExclude,
+                    runAt: entryRunAt, mainFrameOnly: !allFrames
+                ))
             }
             for cssName in (entry["css"] as? [String]) ?? [] {
-                let src = resolveExtensionFile(base: base, relative: cssName)
-                guard let src, let fileData = try? Data(contentsOf: src) else { continue }
+                guard let src = resolveExtensionFile(base: base, relative: cssName, pluginRoot: dir) else {
+                    rejectedPaths += 1
+                    continue
+                }
+                guard let fileData = try? Data(contentsOf: src) else { continue }
                 let rel = "content_\(idx)_\(assets.count).css"
                 try fileData.write(to: dir.appendingPathComponent(rel))
-                assets.append(PluginAsset(relativePath: rel, kind: "css"))
+                assets.append(PluginAsset(
+                    relativePath: rel, kind: "css",
+                    matches: groupMatches, excludes: entryExclude,
+                    runAt: .documentStart, mainFrameOnly: !allFrames
+                ))
             }
+        }
+        if rejectedPaths > 0 {
+            notes.append("有 \(rejectedPaths) 个脚本或样式路径不存在、或指向插件目录以外，已跳过。")
         }
         let plugin = InstalledPlugin(
             id: id,
@@ -359,9 +394,28 @@ final class PluginStore: ObservableObject {
         }
         return nil
     }
-    private func resolveExtensionFile(base: URL, relative: String) -> URL? {
-        let url = base.appendingPathComponent(relative)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    /// 解析 manifest 里的相对路径，标准化后必须仍在插件目录内，并且文件存在。
+    private func resolveExtensionFile(base: URL, relative: String, pluginRoot: URL) -> URL? {
+        var rel = relative.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let decoded = rel.removingPercentEncoding { rel = decoded }
+        guard !rel.isEmpty, !rel.contains("\0") else { return nil }
+        rel = rel.replacingOccurrences(of: "\\", with: "/")
+        // 绝对路径和带协议的路径不接受。
+        guard !rel.hasPrefix("/"), !rel.contains("://") else { return nil }
+        let candidate = base.appendingPathComponent(rel).standardizedFileURL.resolvingSymlinksInPath()
+        let root = pluginRoot.standardizedFileURL.resolvingSymlinksInPath()
+        guard candidate.path.hasPrefix(root.path + "/") else { return nil }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), !isDir.boolValue else { return nil }
+        return candidate
+    }
+
+    static func containedFile(dir: URL, relative: String) -> URL? {
+        guard !relative.isEmpty, !relative.hasPrefix("/") else { return nil }
+        let candidate = dir.appendingPathComponent(relative).standardizedFileURL.resolvingSymlinksInPath()
+        let root = dir.standardizedFileURL.resolvingSymlinksInPath()
+        guard candidate.path.hasPrefix(root.path + "/") else { return nil }
+        return candidate
     }
     private func lookLikeAdblockList(_ data: Data) -> Bool {
         guard let text = String(data: data.prefix(4000), encoding: .utf8) else { return false }
@@ -405,7 +459,7 @@ final class PluginStore: ObservableObject {
         out += "      if (pat === '<all_urls>' || pat === '*://*/*') return true;\n"
         out += "      const u = new URL(url);\n"
         out += "      const m = /^(\\*|https?|file|ftp):\\/\\/(\\*|(?:\\*\\.)?[^\\/]*)(\\/.*)?$/.exec(pat);\n"
-        out += "      if (!m) return true;\n"
+        out += "      if (!m) return false;\n"
         out += "      const scheme = m[1];\n"
         out += "      if (scheme !== '*' && scheme !== u.protocol.replace(':','')) return false;\n"
         out += "      const hostPat = m[2];\n"
@@ -415,7 +469,15 @@ final class PluginStore: ObservableObject {
         out += "          if (u.hostname !== suf && !u.hostname.endsWith('.'+suf)) return false;\n"
         out += "        } else if (hostPat !== u.hostname) return false;\n"
         out += "      }\n"
-        out += "      return true;\n"
+        out += "      var pathPat = (m[3] === undefined || m[3] === '') ? '/*' : m[3];\n"
+        out += "      var rx = '';\n"
+        out += "      for (var i = 0; i < pathPat.length; i++) {\n"
+        out += "        var ch = pathPat.charAt(i);\n"
+        out += "        if (ch === '*') { rx += '.*'; }\n"
+        out += "        else if (('.+?^${}()|[]' + String.fromCharCode(92)).indexOf(ch) >= 0) { rx += String.fromCharCode(92) + ch; }\n"
+        out += "        else { rx += ch; }\n"
+        out += "      }\n"
+        out += "      try { return new RegExp('^' + rx + '$').test(u.pathname + u.search); } catch(e) { return false; }\n"
         out += "    } catch(e) { return false; }\n"
         out += "  }\n"
         out += "  const href = location.href;\n"

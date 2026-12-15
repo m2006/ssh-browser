@@ -23,6 +23,9 @@ struct AgentHomeView: View {
                         sessionList
                     }
 
+                    sectionTitle("编程与服务器")
+                    codingCard
+
                     sectionTitle("管理")
                     managementCard
                     privacyNote
@@ -205,6 +208,39 @@ struct AgentHomeView: View {
             .foregroundStyle(.secondary)
             .padding(.top, 6)
             .padding(.leading, 4)
+    }
+
+    private var codingCard: some View {
+        VStack(spacing: 0) {
+            NavigationLink {
+                ServerAgentView()
+            } label: {
+                managementRow(
+                    icon: "server.rack",
+                    title: "服务器智能体",
+                    detail: "在服务器项目里写代码"
+                )
+            }
+            Divider().padding(.leading, 52)
+
+            NavigationLink {
+                LocalTerminalAgentPlaceholderView()
+            } label: {
+                managementRow(
+                    icon: "terminal",
+                    title: "本地终端智能体",
+                    detail: "下一版再做"
+                )
+            }
+        }
+        .background(
+            Color.primary.opacity(0.035),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
+        )
     }
 
     private var managementCard: some View {

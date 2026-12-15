@@ -86,9 +86,16 @@ final class RouteCenter: ObservableObject {
     }
 
     // SSH
-    @Published var host = ""
-    @Published var portText = "22"
-    @Published var username = ""
+    // 地址、端口、用户名一改就保存，不等连接成功或切换线路。
+    @Published var host = "" {
+        didSet { if host != oldValue { persistConnectionFields() } }
+    }
+    @Published var portText = "22" {
+        didSet { if portText != oldValue { persistConnectionFields() } }
+    }
+    @Published var username = "" {
+        didSet { if username != oldValue { persistConnectionFields() } }
+    }
     @Published var password = ""
     @Published var privateKey = ""
 
@@ -335,8 +342,23 @@ final class RouteCenter: ObservableObject {
             return
         }
         if socksPort != nil {
-            let alive = await tunnel.probeAlive()
-            if !alive, socksPort != nil {
+            // 先看 NIO 的连接状态。连接已经断了才算掉线。
+            if !tunnel.isAlive {
+                handleTunnelDrop()
+                return
+            }
+            let first = await tunnel.probeAlive()
+            if first { return }
+            // 一次探测超时或通道创建失败，可能只是网页并发高、服务器忙。
+            // 不据此断开；稍后再探测一次，并且只有连接本身已经断开才重连。
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard socksPort != nil else { return }
+            if !tunnel.isAlive {
+                handleTunnelDrop()
+                return
+            }
+            _ = await tunnel.probeAlive()
+            if socksPort != nil, !tunnel.isAlive {
                 handleTunnelDrop()
             }
             return
@@ -429,6 +451,23 @@ final class RouteCenter: ObservableObject {
     /// 给上层只读运维命令使用；只读取当前 SSH 连接上的固定命令。
     func runReadOnlyCommand(_ command: String, timeout: TimeInterval = 15) async throws -> String {
         try await tunnel.runReadOnlyCommand(command, timeout: timeout)
+    }
+
+    /// 服务器是否已经通过 SSH 连上。
+    var isSSHConnected: Bool { socksPort != nil && tunnel.isAlive }
+
+    /// 1.9.0：服务器管理与编程智能体使用。命令经用户自己的 SSH 连接执行，不经过第三方。
+    /// 危险操作的确认由调用方在执行前完成。
+    func runServerCommand(_ command: String, timeout: TimeInterval = 30, maxBytes: Int = 512 * 1024) async throws -> String {
+        guard socksPort != nil else {
+            throw SSHTunnelError.message("服务器没有连接。先到「服务器」里连上 SSH。")
+        }
+        // 包一层，让非 0 退出码也把输出和退出码带回来，而不是只剩一个错误。
+        let wrapped = "{ " + command + #"
+} 2>&1; printf '\n__LAN_EXIT:%s\n' "$?""#
+} 2>&1; printf '\n__LAN_EXIT:%s\n' "$?""#
+        let raw = try await tunnel.runServerCommand(wrapped, timeout: timeout, maxBytes: maxBytes)
+        return raw
     }
 
     // MARK: - 掉线与自动恢复
@@ -582,6 +621,12 @@ final class RouteCenter: ObservableObject {
         guard let idx = smartRules.firstIndex(where: { $0.id == rule.id }) else { return }
         smartRules[idx] = rule
         saveSmartSettings()
+    }
+
+    private func persistConnectionFields() {
+        defaults.set(host, forKey: "lan.browser.ssh.host")
+        defaults.set(portText, forKey: "lan.browser.ssh.port")
+        defaults.set(username, forKey: "lan.browser.ssh.user")
     }
 
     private func persist() {
@@ -923,6 +968,26 @@ final class SSHTunnel: @unchecked Sendable {
             return String(decoding: buffer.readableBytesView, as: UTF8.self)
         } catch is TunnelTimeout {
             throw SSHTunnelError.message("服务器响应超时。")
+        }
+    }
+
+    func runServerCommand(_ command: String, timeout: TimeInterval = 30, maxBytes: Int = 512 * 1024) async throws -> String {
+        lock.lock()
+        let ssh = client
+        lock.unlock()
+        guard let ssh, ssh.isConnected else {
+            throw SSHTunnelError.message("服务器没有连接。")
+        }
+        do {
+            let buffer = try await TunnelRace.timeout(seconds: timeout) {
+                try await ssh.executeCommand(command, maxResponseSize: maxBytes, mergeStreams: true)
+            }
+            return String(decoding: buffer.readableBytesView, as: UTF8.self)
+        } catch is TunnelTimeout {
+            throw SSHTunnelError.message("服务器响应超时（\(Int(timeout)) 秒）。命令可能仍在服务器上运行。")
+        } catch SSHClientError.commandExecFailed {
+            // 退出码非 0 时 Citadel 会抛错；把原因交给上层显示。
+            throw SSHTunnelError.message("命令执行失败（退出码非 0，或服务器拒绝执行）。")
         }
     }
 

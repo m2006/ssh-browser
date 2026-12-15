@@ -86,9 +86,13 @@ struct ServerServicesView: View {
         error = nil
         defer { loading = false }
         do {
-            let output = try await routes.runReadOnlyCommand(
+            let raw = try await routes.runServerCommand(
                 "systemctl list-units --type=service --all --no-pager --no-legend --plain"
             )
+            let (output, code) = ServerShell.splitExit(raw)
+            if code != 0, output.contains("not found") || output.lowercased().contains("command not found") {
+                self.error = "这台服务器没有 systemctl。"
+            }
             services = parse(output)
         } catch {
             self.error = "读取服务失败：\(error.localizedDescription)"
@@ -131,13 +135,75 @@ struct ServerServicesView: View {
     }
 }
 
+struct ServerServiceAction: Identifiable {
+    let verb: String
+    let title: String
+    var id: String { verb }
+}
+
 struct ServerServiceDetailView: View {
     @EnvironmentObject private var routes: RouteCenter
     let serviceName: String
     @State private var output = "正在读取…"
     @State private var error: String?
+    @State private var pendingAction: ServerServiceAction?
+    @State private var acting = false
+    @State private var actionResult: String?
 
     var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                actionButton("启动", verb: "start", icon: "play.fill")
+                actionButton("停止", verb: "stop", icon: "stop.fill")
+                actionButton("重启", verb: "restart", icon: "arrow.clockwise")
+                if acting { ProgressView().controlSize(.small) }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            if let actionResult {
+                Text(actionResult)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 6)
+            }
+            Divider()
+            detailScroll
+        }
+        .background(LanBackground())
+        .navigationTitle(serviceName)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .refreshable { await load() }
+        .alert("确认操作？", isPresented: Binding(
+            get: { pendingAction != nil },
+            set: { if !$0 { pendingAction = nil } }
+        )) {
+            Button("取消", role: .cancel) { pendingAction = nil }
+            Button(pendingAction?.title ?? "执行", role: .destructive) {
+                guard let action = pendingAction else { return }
+                pendingAction = nil
+                Task { await perform(action) }
+            }
+        } message: {
+            Text("将\(pendingAction?.title ?? "")服务 \(serviceName)。")
+        }
+    }
+
+    private func actionButton(_ title: String, verb: String, icon: String) -> some View {
+        Button {
+            pendingAction = ServerServiceAction(verb: verb, title: title)
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.subheadline)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .disabled(acting || routes.socksPort == nil)
+    }
+
+    private var detailScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if let error {
@@ -154,10 +220,31 @@ struct ServerServiceDetailView: View {
             .padding(14)
         }
         .background(LanBackground())
-        .navigationTitle(serviceName)
-        .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
-        .refreshable { await load() }
+    }
+
+    private func perform(_ action: ServerServiceAction) async {
+        guard routes.socksPort != nil else {
+            actionResult = "服务器没有连接，操作没有执行。"
+            return
+        }
+        acting = true
+        defer { acting = false }
+        let unit = ServerShell.quote(serviceName)
+        // 普通用户没有权限时，尝试免密 sudo；两者都失败就显示原因。
+        let command = "systemctl \(action.verb) \(unit) || sudo -n systemctl \(action.verb) \(unit)"
+        do {
+            let raw = try await routes.runServerCommand(command, timeout: 60)
+            let (output, code) = ServerShell.splitExit(raw)
+            let body = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            if code == 0 {
+                actionResult = "已\(action.title) \(serviceName)。"
+            } else {
+                actionResult = "\(action.title)失败：\(body.isEmpty ? "退出码 \(code)" : body)"
+            }
+        } catch {
+            actionResult = "\(action.title)失败：\(error.localizedDescription)"
+        }
+        await load()
     }
 
     private func load() async {
@@ -166,9 +253,10 @@ struct ServerServiceDetailView: View {
             return
         }
         do {
-            output = try await routes.runReadOnlyCommand(
-                "systemctl status " + ServerReadOnlyGuard.quote(serviceName) + " --no-pager --lines=80 || true"
+            let raw = try await routes.runServerCommand(
+                "systemctl status " + ServerShell.quote(serviceName) + " --no-pager --lines=80 || true"
             )
+            output = ServerShell.splitExit(raw).output
             error = nil
         } catch {
             self.error = error.localizedDescription

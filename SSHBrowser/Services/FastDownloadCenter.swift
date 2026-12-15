@@ -174,7 +174,24 @@ final class FastDownloadCenter: ObservableObject {
             guard !Task.isCancelled else { throw CancellationError() }
 
             let name = Self.safeFileName(probe.fileName ?? initial.fileName)
-            let destination = uniqueDestination(name)
+            // 暂停后再继续：沿用原来的目标文件和已完成分段。
+            // 只有原文件已经不在了，才清空分段、换一个新文件重新下载。
+            let destination: URL
+            var reuseExisting = false
+            if let previous = initial.destination {
+                if FileManager.default.fileExists(atPath: previous.path) {
+                    destination = previous
+                    reuseExisting = true
+                } else {
+                    destination = uniqueDestination(name)
+                    update(id) { job in
+                        job.completedSegments = []
+                        job.receivedBytes = 0
+                    }
+                }
+            } else {
+                destination = uniqueDestination(name)
+            }
             update(id) { job in
                 job.totalBytes = probe.size
                 job.fileName = destination.lastPathComponent
@@ -185,7 +202,9 @@ final class FastDownloadCenter: ObservableObject {
 
             if probe.ranges, probe.size > 0, probe.size >= segmentSize * 2 {
                 let fileSink = try FileSink(url: destination)
-                fileSink.preallocate(size: probe.size)
+                if !reuseExisting {
+                    fileSink.preallocate(size: probe.size)
+                }
                 sink = fileSink
                 sinks[id] = fileSink
                 do {

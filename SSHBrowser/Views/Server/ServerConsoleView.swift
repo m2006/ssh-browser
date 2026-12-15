@@ -5,9 +5,11 @@ struct ServerConsoleView: View {
     @EnvironmentObject private var routes: RouteCenter
     @Environment(\.colorScheme) private var scheme
     @State private var command = ""
-    @State private var output = "只读终端。支持 ls / cat / tail / grep / df / free / ps / systemctl status / docker ps 等。\n"
+    @State private var output = "可以执行命令。删除、覆盖、重启服务等会改动服务器的命令，执行前会先请你确认。\n"
     @State private var running = false
     @State private var history: [String] = []
+    @State private var pendingCommand: String?
+    @State private var pendingReason = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -48,7 +50,7 @@ struct ServerConsoleView: View {
                 }
 
                 HStack(spacing: 8) {
-                    TextField("输入只读命令", text: $command)
+                    TextField("输入命令", text: $command)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.system(size: 14, design: .monospaced))
@@ -77,15 +79,48 @@ struct ServerConsoleView: View {
         }
         .navigationTitle("终端")
         .navigationBarTitleDisplayMode(.inline)
+        .alert("确认执行？", isPresented: Binding(
+            get: { pendingCommand != nil },
+            set: { if !$0 { pendingCommand = nil } }
+        )) {
+            Button("取消", role: .cancel) {
+                let cmd = pendingCommand ?? command.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cmd.isEmpty {
+                    output += "\n$ \(cmd)\n已取消，没有执行。\n"
+                    command = ""
+                }
+                pendingCommand = nil
+            }
+            Button("执行", role: .destructive) {
+                let cmd = pendingCommand ?? command.trimmingCharacters(in: .whitespacesAndNewlines)
+                pendingCommand = nil
+                if !cmd.isEmpty { execute(cmd) }
+            }
+        } message: {
+            Text("\(pendingReason)：\n\(pendingCommand ?? "")")
+        }
     }
 
     private func run() {
         let raw = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return }
-        if let error = ServerReadOnlyGuard.validate(raw) {
-            output += "\n$ \(raw)\n\(error)\n"
+        guard raw.count <= 4000 else {
+            output += "\n$ \(raw.prefix(80))…\n命令太长。\n"
             return
         }
+        guard routes.socksPort != nil else {
+            output += "\n$ \(raw)\n服务器没有连接，命令没有执行。\n"
+            return
+        }
+        if let reason = ServerShell.dangerReason(raw) {
+            pendingReason = reason
+            pendingCommand = raw
+            return
+        }
+        execute(raw)
+    }
+
+    private func execute(_ raw: String) {
         command = ""
         history.append(raw)
         running = true
@@ -93,8 +128,8 @@ struct ServerConsoleView: View {
         Task {
             defer { running = false }
             do {
-                let result = try await routes.runReadOnlyCommand(raw)
-                output += result.trimmingCharacters(in: .newlines) + "\n"
+                let result = try await routes.runServerCommand(raw, timeout: 120)
+                output += ServerShell.display(result) + "\n"
             } catch {
                 output += "错误：\(error.localizedDescription)\n"
             }
